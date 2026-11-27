@@ -138,4 +138,50 @@ mod tests {
         assert_eq!(web::written(), [file.to_path_buf(), other.to_path_buf()]);
         assert_eq!(web::read(other).unwrap(), [0, 1, 0, 0]);
     }
+
+    #[test]
+    fn files_and_folders_are_made_moved_and_deleted_on_disk_and_in_a_web_page() {
+        let folder = std::env::temp_dir().join(format!("cpu_emu_{}_folders", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let sub = folder.join("sub");
+        files::make_folder(&sub).unwrap();
+        assert!(files::make_folder(&sub).is_err(), "there already");
+        files::save(&sub.join("a"), b"a").unwrap();
+        assert!(files::remove_folder(&sub).is_err(), "not empty");
+        files::rename(&sub.join("a"), &sub.join("b")).unwrap();
+        assert!(files::modified(&sub.join("b")).is_some());
+        files::remove(&sub.join("b")).unwrap();
+        files::remove_folder(&sub).unwrap();
+        assert!(!files::exists(&sub));
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        let (game, deep) = (Path::new("game"), Path::new("game/levels/one"));
+        web::put(deep, b"one".to_vec());
+        assert!(web::is_folder(game) && web::is_folder(Path::new("game/levels")));
+        assert_eq!(
+            web::list(game).unwrap(),
+            [Path::new("game/levels")],
+            "its folder"
+        );
+        web::make_folder(Path::new("game/saves")).unwrap();
+        assert!(web::make_folder(Path::new("game/saves")).is_err());
+        assert_eq!(
+            web::list(game).unwrap(),
+            [Path::new("game/levels"), Path::new("game/saves")]
+        );
+        web::remove_folder(Path::new("game/saves")).unwrap();
+        assert!(
+            web::remove_folder(Path::new("game/levels")).is_err(),
+            "not empty"
+        );
+        web::written();
+        web::rename(Path::new("game/levels"), Path::new("game/stages")).unwrap();
+        assert_eq!(web::read(Path::new("game/stages/one")).unwrap(), b"one");
+        assert_eq!(web::removed(), [deep], "the page told what's gone");
+        assert_eq!(web::written(), [Path::new("game/stages/one")]);
+        web::remove(Path::new("game/stages/one")).unwrap();
+        assert!(!web::is_folder(game) && web::modified(deep).is_none());
+        assert_eq!(web::removed(), [Path::new("game/stages/one")]);
+    }
 }

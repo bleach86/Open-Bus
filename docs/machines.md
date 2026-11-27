@@ -35,8 +35,12 @@ by system, as a MiSTer keeps them:
 saves/nes/Super Mario Bros. 3 (USA).srm       what the game saves
 states/nes/Super Mario Bros. 3 (USA).state    a save state (F2)
 states/nes/Super Mario Bros. 3 (USA).resume   where it was left off
-saves/x16/Wumpus.img                          an X16 game's card
 ```
+
+The Commander X16's drive is a folder, as on x16emu, and what an X16 program
+writes goes in its own folder, next to its other files (below). A zipped X16
+game is unpacked into a folder of its own in `saves/x16`, never into your
+library.
 
 By default the `saves` and `states` folders are in:
 
@@ -177,33 +181,44 @@ It needs the X16's `rom.bin` from an
 [official release](https://github.com/X16Community/x16-rom/releases). The
 desktop app can download it. On the command line it's read from `roms/x16/`.
 
-- **Games.** A `.zip`, a folder, or a `.PRG`. Each game gets an SD card image
-  of its own, made the first time it runs, which boots straight into it. What
-  the game saves goes on its card. When the game's files change, say for a new
-  version, the card is made again: the game's new files, plus everything else
-  that was on it. Deleting the card in the game's saves starts it afresh.
-  A zip of a whole card's folders, with no program at its top (Veranda's
-  SD-card zip, say), boots the program in the nearest folder, from inside
-  that folder.
+- **Its drive is a folder.** As in x16emu, device 8 is a folder on your
+  computer, not a card image: `LOAD`, `SAVE`, `OPEN`, the `$` directory and
+  DOS commands like `CD`, `MD`, `RD`, `R` and `S` work on the folder's own
+  files, with names matched whatever their case, as FAT matches them. A
+  file the X16 writes is a normal file you can open, and one you put in the
+  folder is on the X16, even while it's running.
+- **Games.** A folder, a `.PRG`, or a `.zip`. A game's folder is its drive:
+  its program is loaded and run, as x16emu's `-prg` and `-run` do, and what
+  it saves (high scores, a terminal's downloads) goes in that folder, next to
+  its other files. A `.PRG` on its own uses the folder it's in. A zip is
+  unpacked the first time you play it, into a folder of the same name in
+  `saves/x16` (Settings → Saves → Open the X16's folder), and played from
+  there; your library isn't touched, and the shelf still shows the zip. If you
+  replace the zip with a newer version, its files replace the older copies in
+  the folder, and what the game wrote is kept. A zip of a whole card's folders,
+  with no program at its top (Veranda's SD-card zip, say), runs the program
+  in the nearest folder, from inside that folder. A game with its own
+  `AUTOBOOT.X16` is started by it, as the ROM starts one. If the folder can't
+  be written, say a read-only share, a save gets the DOS error WRITE PROTECT
+  ON, as a locked card does.
+- **Games played from cards before.** Open Bus used to give each X16 game an
+  SD card image of its own. The first time you play such a game now, what it
+  saved on its card is moved into its folder and the card is deleted.
 - **Cartridges.** A `.crt`, the cartridge file x16emu reads and its `makecart`
   tool makes, goes on the X16's shelf too. It's plugged into the cartridge
   slot, in banks 32 to 255, and the X16 boots from it as the real one does
   when it finds `CX16` at the start of bank 32. Its ROM, RAM and NVRAM banks
   work as x16emu has them. What its NVRAM holds is kept like a NES game's
   save, as `saves/x16/GAME.srm`, in the same layout as x16emu's `.nvram` file.
-  A cartridge plays with the X16's own SD card in, the one BASIC uses. On the
-  command line, `--cart FILE` plugs in a `.crt`, or a plain image of the banks
-  from 32 (x16emu's `-cartbin`), which is all RAM.
-- **SD card.** `--sd IMAGE` uses a card image of your own, written back as the
-  machine writes to it. `tools/make-x16-sd` makes one or adds files to it.
-- **The X16's files.** One folder on your computer is the `FILES` folder on
-  every card Open Bus makes, so X16 programs share files with your computer
-  and with each other: what a program writes there (a terminal's downloads,
-  say) lands in the folder, and what you put in it is there for them (to
-  upload, say). In the app it's `Documents/Open Bus/X16 Files`, or the folder
-  chosen under Settings → Saves; on the command line, `--files FOLDER`. It's
-  copied onto the card as the X16 starts and back as it stops, so a file put
-  in the folder while the X16 runs is there the next time it starts.
+  A cartridge plays with BASIC's folder as its drive. On the command line,
+  `--cart FILE` plugs in a `.crt`, or a plain image of the banks from 32
+  (x16emu's `-cartbin`), which is all RAM.
+- **BASIC.** Started with no game, or with a cartridge, the X16's drive is
+  `saves/x16/BASIC`; on the command line, `--fsroot FOLDER` (x16emu's
+  `-fsroot`) names another.
+- **SD card.** `--sd IMAGE` uses a card image of your own as the drive in
+  place of a folder, written back as the machine writes to it, as x16emu's
+  `-sdcard` does. `tools/make-x16-sd` makes one or adds files to it.
 - **Keyboard.** Keys go to the X16 by position, so its own layout applies.
   Pasted text is typed in.
 - **Mouse.** Click the picture to capture the mouse, and press Ctrl+M to let it
@@ -247,7 +262,7 @@ In the desktop and Android apps, the X16's shelf always has
 for the card. The first time you choose it, the app offers to download its
 latest release from GitHub into the library. When a newer one comes out, the
 app offers it the next time you start busterm. busterm's downloads and
-uploads go through the X16's `FILES` folder (above).
+uploads go through the `FILES` folder in its own folder, `saves/x16/BUSTERM`.
 
 Zimodem's phone book keeps places by number, so you can dial a BBS without
 typing its address each time. Save one once, with `t` before the quote for

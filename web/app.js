@@ -22,6 +22,7 @@ const {
     read_file,
     read_part,
     written_files,
+    removed_files,
     changed_files,
     take_changed_parts,
     game_facts,
@@ -80,15 +81,27 @@ const isStandIn = (name) => isX16Itself(name) || name === BUSTERM_TILE;
 /// Its name, or undefined. A folder's busterm is the folder's, a game like
 /// any, never written to; with only that, the app's is still offered.
 const bustermFile = () => files.find((name) => /(^|[\\/])busterm\.(prg|zip)$/i.test(name) && native?.isOwn(name));
-/// Where the X16's games' SD cards are kept, each of its game's name; and
-/// the X16's own.
+/// Where the X16's games' SD cards were kept, each of its game's name, and
+/// the X16's own, before device 8 was a folder: what's saved on one moved
+/// into its game's folder as it's played.
 const X16_CARDS = 'x16 cards/';
 const x16Card = (game) => `${X16_CARDS}${game ?? X16_TITLE}.img`;
 const isCard = (name) => name.startsWith(X16_CARDS) && kind(name) === 'img';
+/// In the browser, a folder's file: an X16 game's, its zip unpacked, or
+/// BASIC's (as src/web.rs names them), the page's other files having no
+/// folders: not a game, nor wanted but by the X16 playing it.
+const X16_BASIC = 'x16 basic/';
+const inFolder = (name) => !native && name.includes('/') && !isCard(name);
+/// The folder the X16's played from: a zip's unpacked into one of its name.
+const x16Folder = (game) =>
+    game && kind(game) !== 'crt' ? `${game.slice(0, game.length - kind(game).length - 1)}/` : X16_BASIC;
 const kind = (name) => name.split('.').pop().toLowerCase();
 /// A game's file: a .bin a 2600's or a 7800's, unless it's an Apple's ROM.
 const isGame = (name) =>
-    ['nes', 'fds', 'a26', 'a78', 'bin', 'zip', 'prg', 'crt'].includes(kind(name)) && !isRom(name) && !isOurs(name);
+    ['nes', 'fds', 'a26', 'a78', 'bin', 'zip', 'prg', 'crt'].includes(kind(name)) &&
+    !isRom(name) &&
+    !isOurs(name) &&
+    !inFolder(name);
 const isDisk = (name) => ['dsk', 'do', 'po', 'nib', 'woz', 'hdv', '2mg'].includes(kind(name));
 /// The consoles whose games are on the shelf of games, each its own tab; and
 /// which a game's is: as the emulator's said of it, else as its file says, a
@@ -1132,10 +1145,11 @@ async function playGame(machine) {
     if (native) {
         playNatively(await updateBusterm(machine));
     } else if (machine.kind === 'x16') {
-        // A cartridge's played with the X16's own card in it, as BASIC is.
+        // Device 8 its game's folder, or with none, or a cartridge, BASIC's;
+        // its card from before, if there's one, moved into it.
         const card = x16Card(machine.game && kind(machine.game) !== 'crt' ? machine.game : undefined);
         const x16 = () => Emulator.x16(X16_ROM, machine.game ?? '', card, localSeconds());
-        start(x16, 'x16', [machine.game, card].filter(Boolean), machine);
+        start(x16, 'x16', [machine.game, card].filter(Boolean), machine, x16Folder(machine.game));
     } else if (machine.kind === 'atari7800') {
         const chosen = await keeper.gameSettings(machine);
         rewind(page('rewind').checked);
@@ -3390,7 +3404,6 @@ async function fillSettings() {
     if (native) {
         fillFolders();
         fillSaves();
-        fillX16Files();
     }
 }
 
@@ -3400,7 +3413,7 @@ const SAVE_KINDS = {
     save: ['Game saves', 'Game save'],
     state: ['Save states', 'Save state'],
     resume: ['Resume points', 'Resume point'],
-    card: ['X16 cards', 'X16 card, with what it saves'],
+    card: ['Old X16 cards', 'Old X16 card, moved into its game folder when played'],
     disk: ['Disk changes', 'Disk changes'],
 };
 
@@ -3459,43 +3472,16 @@ async function moveSaves(path) {
         say(`Saves not moved: ${problem}`);
     }
 }
-/// The X16's files folder, in Settings: where it is, opened, changed.
-async function fillX16Files(given) {
-    let files = given;
-    try {
-        files ??= await native.x16Files();
-    } catch (problem) {
-        page('x16-files-where').textContent = "a folder that can't be found";
-        say(`The X16's files: ${problem}`);
-        return;
-    }
-    page('x16-files-where').textContent = files.folder;
-    page('x16-files-default').hidden = !files.chosen;
-}
+/// The X16's folder, in Settings: opened, where a file manager can be.
 if (native) {
-    page('x16-files-open').hidden = native.android;
-    page('x16-files-open').onclick = async () => {
+    page('x16-folder-open').hidden = native.android;
+    page('x16-folder-open').onclick = async () => {
         try {
-            await native.openX16Files();
+            await native.openX16Folder();
         } catch (problem) {
             say(`The folder can't be opened: ${problem}`);
         }
     };
-    // The folder changed, or its default again; or, refused, why.
-    const x16FilesTo = async (path) => {
-        try {
-            fillX16Files(await native.setX16Files(path));
-        } catch (problem) {
-            say(`The X16's files not changed: ${problem}`, true);
-        }
-    };
-    page('x16-files-change').onclick = async () => {
-        const path = await (native.android ? browseFolders() : native.pickFolder());
-        if (path) {
-            await x16FilesTo(path);
-        }
-    };
-    page('x16-files-default').onclick = () => x16FilesTo(null);
 }
 if (native) {
     page('saves-change').onclick = async () => {
@@ -3767,16 +3753,18 @@ async function startAudio() {
 /// A machine made and run, `machine` nes or apple, `using` the games or
 /// disks it's given: the saves and ROMs and those put where it can open
 /// them, not the rest of the library. `game`, as it's kept, played from now.
-async function start(make, machine, using, game) {
+async function start(make, machine, using, game, folder) {
     if (starting) {
         return;
     }
     starting = true;
     say('Starting…');
     try {
-        // Not the X16's cards, but the one it's given: they're big.
+        // Not the X16's cards, nor its games' folders, but those it's
+        // given: they're big.
         for (const name of await names()) {
-            if (using.includes(name) || (!isGame(name) && !isDisk(name) && !isCard(name))) {
+            const ours = folder && name.startsWith(folder);
+            if (using.includes(name) || ours || (!isGame(name) && !isDisk(name) && !isCard(name) && !inFolder(name))) {
                 put_file(name, await bytes(name));
             }
         }
@@ -3830,6 +3818,9 @@ async function saveWritten() {
         name,
         [...take_changed_parts(name)].map((offset) => [offset, read_part(name, offset)]),
     ]);
+    for (const name of removed_files()) {
+        await forget(name);
+    }
     for (const [name, data] of whole) {
         await keep(name, data);
     }

@@ -85,6 +85,13 @@ pub fn now() -> DateTime {
     at(utc + offset(&zone, utc).unwrap_or(0))
 }
 
+/// The date and time where the host is, `utc` seconds after 1970 began.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local(utc: i64) -> DateTime {
+    let zone = std::fs::read("/etc/localtime").unwrap_or_default();
+    at(utc + offset(&zone, utc).unwrap_or(0))
+}
+
 /// The date and time `seconds` after 1970 began.
 pub fn at(seconds: i64) -> DateTime {
     let (days, second_of_day) = (
