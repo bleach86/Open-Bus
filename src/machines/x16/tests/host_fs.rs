@@ -263,4 +263,82 @@ mod tests {
         );
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    /// The names a directory, `spec`, lists, from its entries' quotes; or
+    /// the status, if it's not opened.
+    fn listed(fs: &mut HostFs, spec: &[u8]) -> Result<Vec<String>, String> {
+        open(fs, 0, spec);
+        let said = status(fs);
+        if !said.starts_with("00") {
+            return Err(said);
+        }
+        fs.talk(0x48);
+        fs.tksa(0x60);
+        let mut bytes = Vec::new();
+        loop {
+            let (done, byte) = fs.acptr();
+            bytes.push(byte);
+            if done != Done::Status(Some(0)) {
+                break;
+            }
+        }
+        fs.untalk();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        // Every other piece between quotes is a name; the first, the header.
+        Ok(text
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .skip(1)
+            .map(|name| name.to_string())
+            .collect())
+    }
+
+    #[test]
+    fn a_directory_lists_the_folder_its_path_names_as_cmdr_dos() {
+        let root = folder("dirpath");
+        std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
+        std::fs::write(root.join("top"), "t").unwrap();
+        std::fs::write(root.join("sub/inner"), "i").unwrap();
+        let mut fs = HostFs::new(&root, &root, None);
+        assert_eq!(status(&mut fs), "73,HOST FS V1.0 X16,00,00");
+        assert_eq!(listed(&mut fs, b"$").unwrap(), ["sub", "top"]);
+        assert_eq!(
+            listed(&mut fs, b"$=L/sub/:").unwrap(),
+            [".", "..", "deeper", "inner"],
+            "the path's folder, from where it is"
+        );
+        assert_eq!(listed(&mut fs, b"$/SUB/:IN*").unwrap(), ["inner"]);
+        assert_eq!(
+            listed(&mut fs, b"$/sub/:*").unwrap(),
+            ["deeper", "inner"],
+            "a wildcard first, as x16emu has it, not the names starting with ."
+        );
+        assert_eq!(
+            listed(&mut fs, b"$/sub/:=D").unwrap(),
+            [".", "..", "deeper"]
+        );
+        assert_eq!(
+            listed(&mut fs, b"$/sub/").unwrap(),
+            Vec::<String>::new(),
+            "without a colon it's the pattern: nothing's called that"
+        );
+        assert_eq!(
+            listed(&mut fs, b"$/:*").unwrap(),
+            ["sub", "top"],
+            "/ alone's no path"
+        );
+        open(&mut fs, 15, b"CD:sub");
+        assert_eq!(
+            listed(&mut fs, b"$//sub/deeper/:").unwrap(),
+            [".", ".."],
+            "from the root"
+        );
+        assert_eq!(listed(&mut fs, b"$=T/deeper/:").unwrap(), [".", ".."]);
+        assert_eq!(
+            listed(&mut fs, b"$/nope/:*"),
+            Err("62, FILE NOT FOUND,00,00".to_string())
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

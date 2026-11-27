@@ -5,7 +5,8 @@
 //! unit, in place of the SD card's DOS. Its files are the folder's, its
 //! folders the folder's: LOAD and SAVE, OPEN's reads, writes, appends and
 //! both at once (`,R` `,W` `,A` `,M`), the directory (`$`, and CMDR-DOS's
-//! `$=T`, `$=L`, `$:MATCH*=P`, `$=D`, `$=C`), and the command channel's
+//! `$=T`, `$=L`, `$:MATCH*=P`, `$=D`, `$=C`, and a folder's, `$/SUB/:*`,
+//! which x16emu doesn't have), and the command channel's
 //! CD, MD, RD, R, S, P, T, I, U0> and UI. Names are ISO-8859-15, as the
 //! X16 has them, matched as FAT matches them, whatever their case, and
 //! with `*` and `?`; nothing outside the folder's reached.
@@ -433,45 +434,55 @@ impl HostFs {
         data.extend([0, 0, 0]);
     }
 
-    /// The directory, `spec` as it's asked for (`$=T:MATCH*=P`): its
-    /// entries, those of the kind asked for, matching it; with their times,
-    /// or their sizes in K, M or G, and their attributes and length.
-    fn directory(&self, spec: &[u8]) -> Vec<u8> {
-        let (mut wildcard, mut kind, mut times, mut long) = (Vec::new(), 0u8, false, false);
-        let at = |i: usize| spec.get(i).copied().unwrap_or(0);
-        let mut i = 0;
-        while i < spec.len() {
-            if at(i) == b':' || i == 0 {
-                i += 1;
-                while i < spec.len() {
-                    if i == 1 && at(i) == b':' {
-                        i += 1;
-                    }
-                    if at(i) == b'=' || at(i) == 0 {
-                        i += 1;
-                        match at(i) {
-                            b'D' => kind = b'D',
-                            b'P' if i != 2 => kind = b'P',
-                            b'T' if i == 2 => times = true,
-                            b'L' if i == 2 => (times, long) = (true, true),
-                            _ => {}
-                        }
-                        break;
-                    }
-                    wildcard.push(at(i));
-                    i += 1;
-                }
+    /// The directory, `spec` as it's asked for, as CMDR-DOS parses it:
+    /// `$[=T|=L][0-9][/path/][:pattern][=P|=D]`, its entries, those of the
+    /// kind asked for, matching the pattern, in the folder the path names
+    /// (from where it is now, or from the root by `//`); with their times,
+    /// or their sizes in K, M or G, and their attributes and length. None,
+    /// and FILE NOT FOUND, if there's no such folder.
+    fn directory(&mut self, spec: &[u8]) -> Option<Vec<u8>> {
+        let (mut times, mut long) = (false, false);
+        let mut rest = spec.get(1..).unwrap_or_default();
+        if rest.first() == Some(&b'=') {
+            match rest.get(1) {
+                Some(b'T') => times = true,
+                Some(b'L') => (times, long) = (true, true),
+                _ => {}
             }
-            i += 1;
+            if matches!(rest.get(1), Some(b'T' | b'L' | b'P')) {
+                rest = &rest[2..];
+            }
         }
-        let wildcard = iso_text(&wildcard);
+        // Before the colon, its medium and path; after it, or all of it
+        // with none, the pattern, and the kind after its `=`.
+        let (path, name) = match rest.iter().position(|&c| c == b':') {
+            Some(colon) => (&rest[..colon], &rest[colon + 1..]),
+            None => (&rest[..0], rest),
+        };
+        let path = &path[path.iter().take_while(|c| c.is_ascii_digit()).count()..];
+        // A path starts and ends with `/`, or it's not one.
+        let path = match path {
+            [b'/', inner @ .., b'/'] if !inner.is_empty() => inner,
+            _ => &[],
+        };
+        let (wildcard, kind) = match name.iter().position(|&c| c == b'=') {
+            Some(equals) => (&name[..equals], name.get(equals + 1).copied().unwrap_or(0)),
+            None => (name, 0),
+        };
+        let kind = if matches!(kind, b'P' | b'D') { kind } else { 0 };
+        let inside = if path.is_empty() {
+            self.cwd.clone()
+        } else {
+            self.resolve(path, true, Want::Folder)?.0
+        };
+        let wildcard = iso_text(wildcard);
         let mut data = self.header();
         let mut entries: Vec<(String, Option<PathBuf>)> = Vec::new();
-        if self.cwd != self.root {
+        if inside != self.root {
             entries.push((".".to_string(), None));
             entries.push(("..".to_string(), None));
         }
-        let mut listed = files::list(&self.cwd).unwrap_or_default();
+        let mut listed = files::list(&inside).unwrap_or_default();
         listed.sort();
         for path in listed {
             if let Some(name) = path
@@ -534,10 +545,7 @@ impl HostFs {
             ));
             data.extend(if folder { b" DIR " } else { b" PRG " });
             if times
-                && let Some(written) = path
-                    .as_deref()
-                    .or(Some(&self.cwd))
-                    .and_then(files::modified)
+                && let Some(written) = path.as_deref().or(Some(&inside)).and_then(files::modified)
             {
                 data.extend(Self::time(written).bytes());
             }
@@ -554,7 +562,7 @@ impl HostFs {
             data.push(0);
         }
         Self::footer(&mut data);
-        data
+        Some(data)
     }
 
     /// When a file was written, as its entry has it: ` 2026-11-27 09:30:00 `.
@@ -811,12 +819,19 @@ impl HostFs {
             return self.set_error(0x34);
         }
         if !write && name[0] == b'$' {
-            self.listing = if name.starts_with(b"$=C") {
-                self.cwd_listing()
+            let listing = if name.starts_with(b"$=C") {
+                Some(self.cwd_listing())
             } else {
                 self.directory(&name)
             };
             self.listing_at = 0;
+            match listing {
+                Some(listing) => self.listing = listing,
+                None => {
+                    self.listing.clear();
+                    self.channels[channel].read = false;
+                }
+            }
             return;
         }
         let path = if name == b":*"
