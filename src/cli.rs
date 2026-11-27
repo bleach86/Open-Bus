@@ -189,6 +189,10 @@ pub(crate) enum Machine {
         /// on it moved into its folder, and the card deleted.
         #[arg(long, value_name = "IMAGE")]
         old_card: Option<String>,
+        /// Its banked RAM, in K, as x16emu's -ram has it: a multiple of 8,
+        /// to 2048 (2M); 512, as it's sold, if it's not given.
+        #[arg(long, value_name = "KB", default_value_t = 512)]
+        ram: u32,
     },
     /// The screen that changes the controls, alone.
     ///
@@ -395,7 +399,15 @@ pub fn run(args: Vec<String>) {
             fsroot,
             cart,
             old_card,
-        }) => x16(rom, game, sd, fsroot, cart, old_card, fullscreen),
+            ram,
+        }) => {
+            let drive = X16Drive {
+                sd,
+                fsroot,
+                old_card,
+            };
+            x16(rom, game, drive, cart, ram, fullscreen)
+        }
         Some(Machine::Controls) => machines::nes::controls(),
         Some(Machine::Pads) => host::pads::report(),
         Some(Machine::Bound) => print!("{}", host::controls::Controls::load().text()),
@@ -489,6 +501,14 @@ fn saves_report(clear: Option<&str>, files: &[PathBuf]) {
     }
 }
 
+/// What the X16's device 8 is to be, as it's given: an SD card's image; the
+/// folder it is with no game; the card it was played from before.
+struct X16Drive {
+    sd: Option<String>,
+    fsroot: Option<String>,
+    old_card: Option<String>,
+}
+
 /// The X16: its ROM as it's given, else as it's found in roms/x16/; device
 /// 8 a folder of the host's (`host_fs`), as x16emu's HostFS has it: a
 /// game's, where its files are, its program run; or with none, the one
@@ -499,13 +519,17 @@ fn saves_report(clear: Option<&str>, files: &[PathBuf]) {
 fn x16(
     rom: Option<String>,
     game: Option<String>,
-    sd: Option<String>,
-    fsroot: Option<String>,
+    drive: X16Drive,
     cart: Option<String>,
-    old_card: Option<String>,
+    ram: u32,
     fullscreen: bool,
 ) {
     use machines::x16::{self, Drive, game::Played};
+    let X16Drive {
+        sd,
+        fsroot,
+        old_card,
+    } = drive;
     let rom = rom
         .or_else(|| x16::rom_file().map(|rom| rom.to_string_lossy().into_owned()))
         .expect("cpu_emu x16 ROM: no rom.bin in roms/x16/");
@@ -550,7 +574,7 @@ fn x16(
             })
         }
     };
-    x16::run(&rom, drive, played_game, cart.as_deref(), fullscreen);
+    x16::run(&rom, drive, played_game, cart.as_deref(), ram, fullscreen);
 }
 
 /// Android's way in: SDL's activity calls this, with the arguments it's

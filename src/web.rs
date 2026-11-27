@@ -295,12 +295,14 @@ impl Emulator {
     /// BASIC, or a cartridge, `game` a .crt, in its slot, its NVRAM kept in
     /// its .srm, BASIC's, X16_BASIC. The card it was played from
     /// before, `old_card`, if it's there, what's saved on it moved into the
-    /// folder. Its clock set to the time where the page is, `local_seconds`
-    /// after 1970 began; the RTC's RAM kept in X16_NVRAM.
+    /// folder. Its banked RAM `ram_kb`, 512 to 2048. Its clock set to the
+    /// time where the page is, `local_seconds` after 1970 began; the RTC's
+    /// RAM kept in X16_NVRAM.
     pub fn x16(
         rom: &str,
         game: &str,
         old_card: &str,
+        ram_kb: u32,
         local_seconds: f64,
     ) -> Result<Emulator, String> {
         clock::set_local(local_seconds as i64);
@@ -325,6 +327,7 @@ impl Emulator {
             false => None,
         };
         let mut cpu = x16::build(rom, None, inserted)?;
+        cpu.memory.set_ram_kb(ram_kb)?;
         cpu.memory
             .share_folder(&played.root, &played.start_in, played.program);
         cpu.memory

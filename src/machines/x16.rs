@@ -1,5 +1,6 @@
 //! The Commander X16: a WDC 65C02 at 8 MHz, 40K of RAM and 512K more in
-//! 8K banks, 32 banks of ROM, two 6522 VIAs, VERA's video, and an SMC on
+//! 8K banks (or up to 2M, as a board's fitted, x16emu's -ram), 32 banks of
+//! ROM, two 6522 VIAs, VERA's video, and an SMC on
 //! I2C with its keyboard; as its Programmer's Reference has it, and the X16
 //! emulator (x16emu, BSD-2) does.
 //!
@@ -11,7 +12,7 @@
 //! | `$9F20-$9F3F` | VERA                                           |
 //! | `$9F40-$9F41` | the YM2151                                     |
 //! | `$9F60-$9FFF` | the expansion cards': at `$9FE0`, the network card |
-//! | `$A000-$BFFF` | RAM, its bank of 64                            |
+//! | `$A000-$BFFF` | RAM, its bank of 64 (to 256, with 2M)          |
 //! | `$C000-$FFFF` | ROM, its bank of 32; 32 and up a cartridge's   |
 //!
 //! VIA 1's port A: PA0 and PA1 I2C's SDA and SCL, open drain as the
@@ -146,6 +147,8 @@ const ISO: u8 = 0x40;
 const RAM_TOP: usize = 0x9F00;
 const BANK: usize = 0x2000;
 const RAM_BANKS: usize = 64;
+/// The most it's fitted with: 2M, 256 banks, all `$00` can pick.
+pub const RAM_KB_MOST: u32 = 2048;
 const ROM_BANK: usize = 0x4000;
 const ROM_BANKS: usize = 32;
 /// Cycles more for an access at 2 MHz.
@@ -640,6 +643,21 @@ impl X16 {
         self.nvram_file = Some(path.to_path_buf());
     }
 
+    /// Its banked RAM, `kb` of it, in 8K banks, as x16emu's -ram has it: a
+    /// multiple of 8, to 2M; the banks past it nothing, as with 512K.
+    pub fn set_ram_kb(&mut self, kb: u32) -> Result<(), String> {
+        if kb == 0 || !kb.is_multiple_of(8) || kb > RAM_KB_MOST {
+            return Err(format!("{kb}K of RAM: it's to be a multiple of 8, to 2048"));
+        }
+        self.banked = vec![0; kb as usize * 1024];
+        Ok(())
+    }
+
+    /// How many 8K banks of RAM it has.
+    fn ram_banks(&self) -> usize {
+        self.banked.len() / BANK
+    }
+
     /// `cartridge` put in its slot, as it's off: its NVRAM, if it has any,
     /// read from the file at `path`, if it's there, and kept there as it's
     /// written.
@@ -779,7 +797,9 @@ impl Bus for X16 {
                 open
             }
             0xA000..=0xBFFF => match self.ram[0] as usize {
-                bank if bank < RAM_BANKS => self.banked[bank * BANK + (addr as usize - 0xA000)],
+                bank if bank < self.ram_banks() => {
+                    self.banked[bank * BANK + (addr as usize - 0xA000)]
+                }
                 _ => open,
             },
             0xC000..=0xFFFF if self.vector_pull => self.rom[addr as usize - 0xC000],
@@ -829,7 +849,8 @@ impl Bus for X16 {
             }
             0x9FA0..=0x9FFF => self.slow(),
             0xA000..=0xBFFF => {
-                if let bank @ 0..RAM_BANKS = self.ram[0] as usize {
+                let bank = self.ram[0] as usize;
+                if bank < self.ram_banks() {
                     self.banked[bank * BANK + (addr as usize - 0xA000)] = value;
                 }
             }
@@ -1075,7 +1096,12 @@ impl Machine for X16 {
         let cartridge = self.cartridge.as_ref().map_or(String::new(), |cartridge| {
             format!(", cartridge {:08X}", cartridge.crc)
         });
-        format!("Commander X16, ROM {:08X}{cartridge}", self.rom_crc)
+        // Its RAM, if it's not as it's sold, 512K.
+        let ram = match self.ram_banks() {
+            RAM_BANKS => String::new(),
+            banks => format!(", {}K RAM", banks * 8),
+        };
+        format!("Commander X16, ROM {:08X}{ram}{cartridge}", self.rom_crc)
     }
 
     fn keep(&mut self, running: &mut X16) {
@@ -1404,13 +1430,15 @@ pub enum Drive {
 /// 8 `drive`, named for its `game`, if it's playing one, or its cartridge;
 /// the cartridge at `cartridge_at` in its slot, if there's one, its NVRAM
 /// kept as a game's save is, its .srm; its state saved as its cartridge's,
-/// or its game's, or its SD card's, or its ROM's, with none.
+/// or its game's, or its SD card's, or its ROM's, with none. Its banked RAM
+/// `ram_kb`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(
     rom: &str,
     drive: Drive,
     game: Option<&str>,
     cartridge_at: Option<&str>,
+    ram_kb: u32,
     fullscreen: bool,
 ) {
     let sd_card = match &drive {
@@ -1424,6 +1452,9 @@ pub fn run(
         (inserted, nvram.as_deref())
     });
     let mut cpu = build(rom, sd_card, inserted).unwrap_or_else(|e| panic!("{e}"));
+    cpu.memory
+        .set_ram_kb(ram_kb)
+        .unwrap_or_else(|e| panic!("{e}"));
     if let Drive::Folder(played) = drive {
         cpu.memory
             .share_folder(&played.root, &played.start_in, played.program);

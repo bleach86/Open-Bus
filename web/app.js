@@ -1148,7 +1148,9 @@ async function playGame(machine) {
         // Device 8 its game's folder, or with none, or a cartridge, BASIC's;
         // its card from before, if there's one, moved into it.
         const card = x16Card(machine.game && kind(machine.game) !== 'crt' ? machine.game : undefined);
-        const x16 = () => Emulator.x16(X16_ROM, machine.game ?? '', card, localSeconds());
+        const chosen = machine.game ? await keeper.gameSettings(machine) : {};
+        const memory = Number(chosen.memory || page('x16-memory').value);
+        const x16 = () => Emulator.x16(X16_ROM, machine.game ?? '', card, memory, localSeconds());
         start(x16, 'x16', [machine.game, card].filter(Boolean), machine, x16Folder(machine.game));
     } else if (machine.kind === 'atari7800') {
         const chosen = await keeper.gameSettings(machine);
@@ -3089,12 +3091,13 @@ async function playNatively(machine) {
     const fullscreen = machine.kind !== 'controls' && (page('start-fullscreen').checked || page('tv-layout').checked);
     const fast = page('performance-mode').checked;
     const ram = page('power-on-ram').value;
+    const memory = page('x16-memory').value;
     const resume = machine.kind !== 'controls' && page('quick-resume').checked;
     const rewind = page('rewind').checked;
     const driveLight = page('drive-light').checked;
     const vsync = page('vsync').checked;
     startedGame = machine;
-    native.play({ ...machine, fullscreen, fast, ram, resume, rewind, driveLight, vsync }).catch((problem) => {
+    native.play({ ...machine, fullscreen, fast, ram, memory, resume, rewind, driveLight, vsync }).catch((problem) => {
         startedGame = null;
         say(String(problem), true);
     });
@@ -3681,6 +3684,8 @@ page('drive-light').checked = localStorage.getItem('driveLight') !== 'no';
 page('drive-light').onchange = ({ target }) => localStorage.setItem('driveLight', target.checked ? 'yes' : 'no');
 page('power-on-ram').value = localStorage.getItem('ram') ?? 'ones';
 page('power-on-ram').onchange = ({ target }) => localStorage.setItem('ram', target.value);
+page('x16-memory').value = localStorage.getItem('x16-memory') ?? '512';
+page('x16-memory').onchange = ({ target }) => localStorage.setItem('x16-memory', target.value);
 page('background').value = localStorage.getItem('background') ?? 'sunset';
 page('background').onchange = ({ target }) => {
     localStorage.setItem('background', target.value);

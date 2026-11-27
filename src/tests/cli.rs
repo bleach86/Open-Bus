@@ -141,19 +141,21 @@ fn an_x16_game_from_its_folder_its_old_card_moved() {
         fsroot,
         cart,
         old_card,
+        ram,
     }) = cli.machine
     else {
         panic!("not the X16: {cli:?}");
     };
+    assert_eq!(ram, 512, "as it's sold");
     assert_eq!(rom.as_deref(), Some("/library/x16-rom.bin"));
     assert_eq!(game.as_deref(), Some("/games/Contra.zip"));
     assert_eq!(old_card.as_deref(), Some("/saves/x16/Contra.img"));
     assert_eq!((sd, fsroot, cart), (None, None, None));
-    let cli = parse(&["x16", "--fsroot=/home/me/x16"]);
-    let Some(Machine::X16 { fsroot, .. }) = cli.machine else {
+    let cli = parse(&["x16", "--fsroot=/home/me/x16", "--ram=2048"]);
+    let Some(Machine::X16 { fsroot, ram, .. }) = cli.machine else {
         panic!("not the X16: {cli:?}");
     };
-    assert_eq!(fsroot.as_deref(), Some("/home/me/x16"));
+    assert_eq!((fsroot.as_deref(), ram), (Some("/home/me/x16"), 2048));
 }
 
 #[test]

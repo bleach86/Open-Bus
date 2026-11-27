@@ -216,6 +216,9 @@ desktop app can download it. On the command line it's read from `roms/x16/`.
 - **BASIC.** Started with no game, or with a cartridge, the X16's drive is
   `saves/x16/BASIC`; on the command line, `--fsroot FOLDER` (x16emu's
   `-fsroot`) names another.
+- **Memory.** 512K of banked RAM, as the X16 is sold, or 1M, 1.5M or 2M, as a
+  board can be fitted: in Settings → Commander X16, or a game's own in its
+  details; on the command line, `--ram KB` (x16emu's `-ram`).
 - **SD card.** `--sd IMAGE` uses a card image of your own as the drive in
   place of a folder, written back as the machine writes to it, as x16emu's
   `-sdcard` does. `tools/make-x16-sd` makes one or adds files to it.

@@ -88,6 +88,42 @@ mod tests {
     }
 
     #[test]
+    fn its_ram_is_512k_to_2m_the_banks_past_it_nothing() {
+        let mut x16 = x16();
+        x16.write(0x0000, 255);
+        x16.write(0xA000, 0x55);
+        assert_eq!(x16.read(0xA000), 0xA0, "512K: bank 255 nothing");
+        x16.set_ram_kb(2048).unwrap();
+        x16.write(0xA000, 0x55);
+        assert_eq!(x16.read(0xA000), 0x55, "2M: bank 255 RAM");
+        assert!(x16.identity().ends_with(", 2048K RAM"));
+        x16.set_ram_kb(1536).unwrap();
+        x16.write(0x0000, 191);
+        x16.write(0xBFFF, 0x66);
+        assert_eq!(x16.read(0xBFFF), 0x66);
+        x16.write(0x0000, 192);
+        assert_eq!(x16.read(0xBFFF), 0xBF, "past 1.5M: nothing");
+        assert!(x16.set_ram_kb(2056).is_err() && x16.set_ram_kb(100).is_err());
+    }
+
+    #[test]
+    fn the_kernal_finds_all_its_ram_as_it_starts() {
+        let Some(rom) = booting().map(|_| x16::rom_file().unwrap()) else {
+            return;
+        };
+        for kb in [512, 1024, 1536, 2048] {
+            let mut cpu = x16::build(&rom.to_string_lossy(), None, None).unwrap();
+            cpu.memory.set_ram_kb(kb).unwrap();
+            frames(&mut cpu, 200);
+            let text = cpu.memory.screen_text().unwrap_or_default();
+            assert!(
+                text.contains(&format!("{kb}K HIGH RAM")),
+                "{kb}K, the screen:\n{text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_vector_is_read_from_rom_bank_0_its_bank_as_it_was() {
         let mut x16 = x16();
         x16.write(0x0001, 1);

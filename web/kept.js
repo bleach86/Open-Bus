@@ -94,6 +94,7 @@ const CHOICES = {
     console: ['nes', 'famicom'],
     port2: ['controller', 'zapper'],
     ram: ['ones', 'zeros', 'random'],
+    memory: ['512', '1024', '1536', '2048'],
 };
 
 /// What's chosen of `machine`'s game for itself, an object of those it has.

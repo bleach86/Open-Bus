@@ -1033,6 +1033,12 @@ fn command_line(app: &AppHandle, machine: &Value) -> Result<Vec<String>, String>
         if let Some(game) = machine["game"].as_str() {
             line.push(format!("--game={}", file(game)?));
         }
+        // Its RAM: the game's own, over the app's, if it's not 512K.
+        let chosen = library(app).settings(machine)?;
+        let memory = chosen["memory"].as_str().or(machine["memory"].as_str());
+        if let Some(kb) = memory.filter(|kb| ["1024", "1536", "2048"].contains(kb)) {
+            line.push(format!("--ram={kb}"));
+        }
         // The card it was played from before, what's saved on it moved.
         let card = x16_card(app, machine)?;
         if card.exists() {
