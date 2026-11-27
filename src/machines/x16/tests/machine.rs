@@ -19,7 +19,7 @@ mod tests {
     use crate::host::machine::{Input, Machine};
     use crate::host::zip::crc32;
     use crate::machines::x16::i2c::Asked;
-    use crate::machines::x16::{self, KEYD, NDX, X16, keyboard};
+    use crate::machines::x16::{self, ISO, KEYD, MODE, NDX, X16, keyboard};
     use std::path::Path;
 
     const VIA1_PB: u16 = 0x9F00;
@@ -257,7 +257,10 @@ mod tests {
         let pasted = |text: &str| {
             let mut x16 = x16();
             x16.type_text(text);
-            x16.pasting.iter().copied().collect::<Vec<u8>>()
+            x16.pasting
+                .iter()
+                .filter_map(|&(petscii, _)| petscii)
+                .collect::<Vec<u8>>()
         };
         assert_eq!(
             pasted("LOAD\"A\"\r\n"),
@@ -279,6 +282,29 @@ mod tests {
         x16.banked[NDX] = 8;
         x16.between_instructions(false);
         assert_eq!(&x16.banked[KEYD + 8..KEYD + 10], b"56", "as it has room");
+    }
+
+    #[test]
+    fn pasted_text_is_iso_8859_15_as_written_while_the_kernal_is_in_iso_mode() {
+        let mut x16 = x16();
+        x16.ram[MODE] |= ISO;
+        x16.type_text("ls | wc €\n");
+        x16.between_instructions(false);
+        assert_eq!(x16.banked[NDX], 10);
+        assert_eq!(
+            &x16.banked[KEYD..KEYD + 10],
+            b"ls | wc \xA4\r",
+            "its case kept"
+        );
+        x16.banked[NDX] = 0;
+        x16.ram[MODE] &= !ISO;
+        x16.type_text("ls\n");
+        x16.between_instructions(false);
+        assert_eq!(
+            &x16.banked[KEYD..KEYD + 3],
+            b"LS\r",
+            "PETSCII again, out of it"
+        );
     }
 
     #[test]

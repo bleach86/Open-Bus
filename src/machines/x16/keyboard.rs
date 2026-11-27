@@ -37,6 +37,27 @@ pub fn petscii(c: char) -> Option<u8> {
     })
 }
 
+/// A character in ISO-8859-15, as the KERNAL's keyboard gives it in ISO
+/// mode: Return for a line's end, none for the other controls.
+pub fn iso(c: char) -> Option<u8> {
+    Some(match c {
+        '\n' | '\r' => 13,
+        '€' => 0xA4,
+        'Š' => 0xA6,
+        'š' => 0xA8,
+        'Ž' => 0xB4,
+        'ž' => 0xB8,
+        'Œ' => 0xBC,
+        'œ' => 0xBD,
+        'Ÿ' => 0xBE,
+        '\u{A4}' | '\u{A6}' | '\u{A8}' | '\u{B4}' | '\u{B8}' | '\u{BC}' | '\u{BD}' | '\u{BE}' => {
+            return None;
+        }
+        ' '..='~' | '\u{A0}'..='\u{FF}' => c as u8,
+        _ => return None,
+    })
+}
+
 /// The key a character's on, and whether it's shifted there, on a US
 /// keyboard.
 fn key_of(c: u8) -> Option<(u8, bool)> {

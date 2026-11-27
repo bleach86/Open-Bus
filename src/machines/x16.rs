@@ -260,10 +260,11 @@ pub struct X16 {
     /// The keys typed, waiting for room in the SMC.
     #[serde(skip)]
     typing: VecDeque<u8>,
-    /// What's pasted, in PETSCII, waiting for room in the KERNAL's keyboard
-    /// buffer.
+    /// What's pasted, waiting for room in the KERNAL's keyboard buffer:
+    /// each character in PETSCII and in ISO-8859-15, the one put in the
+    /// one the KERNAL's in as it's put there.
     #[serde(skip)]
-    pasting: VecDeque<u8>,
+    pasting: VecDeque<(Option<u8>, Option<u8>)>,
     #[serde(skip)]
     gamepads: [Gamepad; 2],
     #[serde(skip)]
@@ -896,13 +897,16 @@ impl Bus for X16 {
         if masked || self.pasting.is_empty() {
             return;
         }
+        let iso = self.ram[MODE] & ISO != 0;
         let mut held = self.banked[NDX] as usize;
         while held < KEYD_SIZE {
-            let Some(c) = self.pasting.pop_front() else {
+            let Some((petscii, in_iso)) = self.pasting.pop_front() else {
                 break;
             };
-            self.banked[KEYD + held] = c;
-            held += 1;
+            if let Some(c) = if iso { in_iso } else { petscii } {
+                self.banked[KEYD + held] = c;
+                held += 1;
+            }
         }
         self.banked[NDX] = held as u8;
     }
@@ -995,17 +999,18 @@ impl Machine for X16 {
     }
 
     /// Text pasted, into the KERNAL's keyboard buffer, as fast as it's
-    /// taken, as x16emu pastes: its letters as they're written; but with
-    /// none in lower case, all of them unshifted, as letters, not the
-    /// graphics they'd be shifted in the X16's first character set, upper
-    /// case and graphics.
+    /// taken, as x16emu pastes: in PETSCII, its letters as they're
+    /// written; but with none in lower case, all of them unshifted, as
+    /// letters, not the graphics they'd be shifted in the X16's first
+    /// character set, upper case and graphics. Or, if the KERNAL's in ISO
+    /// mode as it's put in, in ISO-8859-15, as it's written.
     fn type_text(&mut self, text: &str) {
-        let mut text = text.replace("\r\n", "\n");
-        if !text.bytes().any(|c| c.is_ascii_lowercase()) {
-            text.make_ascii_lowercase();
-        }
-        self.pasting
-            .extend(text.chars().filter_map(keyboard::petscii));
+        let text = text.replace("\r\n", "\n");
+        let fold = !text.bytes().any(|c| c.is_ascii_lowercase());
+        self.pasting.extend(text.chars().map(|c| {
+            let petscii = keyboard::petscii(if fold { c.to_ascii_lowercase() } else { c });
+            (petscii, keyboard::iso(c))
+        }));
     }
 
     fn screen_text(&self) -> Option<String> {
