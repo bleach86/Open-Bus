@@ -305,9 +305,19 @@ impl HostFs {
     }
 
     fn set_error_text(&mut self, e: u8, text: &str) {
-        self.error = format!("{e:02x},{text},00,00\r").into_bytes();
+        self.set_status(e, text, 0);
+    }
+
+    /// The command channel's status, `e`, its text and its track, as
+    /// CMDR-DOS says it: `01, FILES SCRATCHED,03,00`.
+    fn set_status(&mut self, e: u8, text: &str, track: u8) {
+        self.error = format!("{e:02x},{text},{track:02},00\r").into_bytes();
         self.error_at = 0;
         self.error_flag = !(e < 0x10 || e == 0x73);
+    }
+
+    fn set_error_at(&mut self, e: u8, track: u8) {
+        self.set_status(e, error_text(e), track);
     }
 
     fn set_error(&mut self, e: u8) {
@@ -710,18 +720,40 @@ impl HostFs {
         }
     }
 
-    /// `S:NAME`, or SCRATCH's, all up to the colon left out.
+    /// `S:NAME`, or SCRATCH's, as CMDR-DOS has it: names after the
+    /// command's letters, a comma between, each `[medium][/path/]:name`;
+    /// every file a wildcard matches; and how many, `01, FILES
+    /// SCRATCHED,NN,00`, none found too. (x16emu takes one name, with no
+    /// path, and says FILE NOT FOUND for none.)
     fn scratch(&mut self, command: &[u8]) {
-        let Some(colon) = command.iter().position(|&c| c == b':') else {
+        let start = command
+            .iter()
+            .position(|c| !c.is_ascii_alphabetic())
+            .unwrap_or(command.len());
+        let names = &command[start..];
+        if names.is_empty() {
             return self.set_error(0x34);
-        };
-        let Some((path, _)) = self.resolve(&command[colon + 1..], true, Want::File) else {
-            return self.set_error(0x62);
-        };
-        match files::remove(&path) {
-            Ok(()) => self.set_error(0x01),
-            Err(e) => self.set_error(write_error(&e, 0x62)),
         }
+        let mut scratched = 0;
+        for name in names.split(|&c| c == b',') {
+            let Some((parsed, _)) = parse_name(name, false) else {
+                return self.set_error(0x30);
+            };
+            if parsed.is_empty() {
+                return self.set_error(0x34);
+            }
+            let wild = parsed.iter().any(|&c| c == b'*' || c == b'?');
+            while let Some((path, true)) = self.resolve(&parsed, true, Want::File) {
+                if let Err(e) = files::remove(&path) {
+                    return self.set_error(write_error(&e, 0x62));
+                }
+                scratched += 1;
+                if !wild {
+                    break;
+                }
+            }
+        }
+        self.set_error_at(0x01, scratched);
     }
 
     fn seek(&mut self, channel: usize, position: u32) {

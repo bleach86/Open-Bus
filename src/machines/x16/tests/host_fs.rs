@@ -240,4 +240,27 @@ mod tests {
         assert_eq!(read(&mut fs, b"0:*"), "Alpha.prg", "the first, by name");
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn scratch_takes_paths_several_names_and_wildcards_and_counts_them_as_cmdr_dos() {
+        let root = folder("scratch");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        for name in ["sub/note", "a1", "a2", "b"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let mut fs = HostFs::new(&root, &root, None);
+        open(&mut fs, 15, b"S/sub/:note");
+        assert_eq!(status(&mut fs), "01, FILES SCRATCHED,01,00");
+        assert!(!root.join("sub/note").exists(), "in its folder");
+        open(&mut fs, 15, b"SCRATCH:a*,b");
+        assert_eq!(status(&mut fs), "01, FILES SCRATCHED,03,00");
+        assert!(!root.join("a1").exists() && !root.join("a2").exists() && !root.join("b").exists());
+        open(&mut fs, 15, b"S:gone");
+        assert_eq!(
+            status(&mut fs),
+            "01, FILES SCRATCHED,00,00",
+            "none, as CMDR-DOS says"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
