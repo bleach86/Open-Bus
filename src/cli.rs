@@ -175,6 +175,13 @@ pub(crate) enum Machine {
         /// FILES folder, and what's saved there back in it as it's stopped.
         #[arg(long, value_name = "FOLDER")]
         files: Option<String>,
+        /// A cartridge in its slot, as x16emu's -cart and -cartbin have
+        /// them: a .crt file, or an image of its banks from 32, all RAM.
+        /// What its NVRAM holds is kept as a game's save is. A game that's a
+        /// .crt is this, played with the SD card as it's given, the X16's
+        /// own.
+        #[arg(long, value_name = "FILE")]
+        cart: Option<String>,
     },
     /// The screen that changes the controls, alone.
     ///
@@ -379,7 +386,8 @@ pub fn run(args: Vec<String>) {
             game,
             sd,
             files,
-        }) => x16(rom, game, sd, files, fullscreen),
+            cart,
+        }) => x16(rom, game, sd, files, cart, fullscreen),
         Some(Machine::Controls) => machines::nes::controls(),
         Some(Machine::Pads) => host::pads::report(),
         Some(Machine::Bound) => print!("{}", host::controls::Controls::load().text()),
@@ -475,18 +483,25 @@ fn saves_report(clear: Option<&str>, files: &[PathBuf]) {
 
 /// The X16: its ROM as it's given, else as it's found in roms/x16/; its SD
 /// card a game's own, made from it, or as it's given, or roms/x16/'s; the
-/// X16's files, a folder of the host's, on it as FILES (`shared_folder`).
+/// X16's files, a folder of the host's, on it as FILES (`shared_folder`);
+/// a cartridge in its slot, if it's given, or if the game's one.
 fn x16(
     rom: Option<String>,
     game: Option<String>,
     sd: Option<String>,
     files: Option<String>,
+    cart: Option<String>,
     fullscreen: bool,
 ) {
     let rom = rom
         .or_else(|| machines::x16::rom_file().map(|rom| rom.to_string_lossy().into_owned()))
         .expect("cpu_emu x16 ROM: no rom.bin in roms/x16/");
-    let sd_card = match &game {
+    let cartridge_game = game
+        .as_deref()
+        .is_some_and(|game| machines::x16::is_cartridge(Path::new(game)));
+    let cart = cart.or_else(|| game.clone().filter(|_| cartridge_game));
+    let card_game = game.as_ref().filter(|_| !cartridge_game);
+    let sd_card = match card_game {
         Some(game) => {
             let card = sd.unwrap_or_else(|| {
                 let beside = PathBuf::from(format!("{}.img", game.trim_end_matches(['/', '\\'])));
@@ -517,7 +532,13 @@ fn x16(
         .and_then(|(card, files)| {
             machines::x16::shared_folder::share_in(Path::new(card), Path::new(files))
         });
-    machines::x16::run(&rom, sd_card.as_deref(), game.as_deref(), fullscreen);
+    machines::x16::run(
+        &rom,
+        sd_card.as_deref(),
+        game.as_deref(),
+        cart.as_deref(),
+        fullscreen,
+    );
     if let Some(shared) = &shared {
         machines::x16::shared_folder::share_out(shared);
     }

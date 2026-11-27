@@ -185,6 +185,15 @@ desktop app can download it. On the command line it's read from `roms/x16/`.
   A zip of a whole card's folders, with no program at its top (Veranda's
   SD-card zip, say), boots the program in the nearest folder, from inside
   that folder.
+- **Cartridges.** A `.crt`, the cartridge file x16emu reads and its `makecart`
+  tool makes, goes on the X16's shelf too. It's plugged into the cartridge
+  slot, in banks 32 to 255, and the X16 boots from it as the real one does
+  when it finds `CX16` at the start of bank 32. Its ROM, RAM and NVRAM banks
+  work as x16emu has them. What its NVRAM holds is kept like a NES game's
+  save, as `saves/x16/GAME.srm`, in the same layout as x16emu's `.nvram` file.
+  A cartridge plays with the X16's own SD card in, the one BASIC uses. On the
+  command line, `--cart FILE` plugs in a `.crt`, or a plain image of the banks
+  from 32 (x16emu's `-cartbin`), which is all RAM.
 - **SD card.** `--sd IMAGE` uses a card image of your own, written back as the
   machine writes to it. `tools/make-x16-sd` makes one or adds files to it.
 - **The X16's files.** One folder on your computer is the `FILES` folder on

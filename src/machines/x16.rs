@@ -59,6 +59,7 @@
 #[cfg(test)]
 mod tests {
     mod card;
+    mod cartridge;
     mod i2c;
     mod machine;
     mod network_card;
@@ -70,6 +71,7 @@ mod tests {
 }
 
 pub mod card;
+pub mod cartridge;
 pub mod i2c;
 pub mod keyboard;
 pub mod network_card;
@@ -98,6 +100,7 @@ use crate::host::sound::Sampler;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::host::window::Window;
 use crate::host::zip::crc32;
+use cartridge::Cartridge;
 use i2c::{Asked, I2c};
 use network_card::NetworkCard;
 use serde::{Deserialize, Serialize};
@@ -226,6 +229,11 @@ pub struct X16 {
     powered_off: bool,
     /// Cycles besides those ticked, for slow accesses.
     stolen: u32,
+    /// The cartridge in its slot, if there's one: its RAM's in a state.
+    pub cartridge: Option<Cartridge>,
+    /// Where its cartridge's NVRAM is kept, if it has any.
+    #[serde(skip)]
+    cartridge_file: Option<PathBuf>,
     #[serde(skip)]
     rom: Vec<u8>,
     /// The keys typed, waiting for room in the SMC.
@@ -302,6 +310,8 @@ impl X16 {
             resetting: false,
             powered_off: false,
             stolen: 0,
+            cartridge: None,
+            cartridge_file: None,
             rom: flash,
             typing: VecDeque::new(),
             pasting: VecDeque::new(),
@@ -481,6 +491,19 @@ impl X16 {
         self.nvram_file = Some(path.to_path_buf());
     }
 
+    /// `cartridge` put in its slot, as it's off: its NVRAM, if it has any,
+    /// read from the file at `path`, if it's there, and kept there as it's
+    /// written.
+    pub fn insert(&mut self, mut cartridge: Cartridge, path: Option<&Path>) {
+        if let Some(path) = path.filter(|_| cartridge.has_nvram()) {
+            if let Ok(saved) = files::read(path) {
+                cartridge.restore_nvram(&saved);
+            }
+            self.cartridge_file = Some(path.to_path_buf());
+        }
+        self.cartridge = Some(cartridge);
+    }
+
     /// The keys typed moved on to the SMC, as it has room.
     fn type_on(&mut self) {
         while let Some(&code) = self.typing.front() {
@@ -611,8 +634,11 @@ impl Bus for X16 {
                 _ => open,
             },
             0xC000..=0xFFFF if self.vector_pull => self.rom[addr as usize - 0xC000],
-            0xC000..=0xFFFF => match self.ram[1] as usize {
-                bank if bank < ROM_BANKS => self.rom[bank * ROM_BANK + (addr as usize - 0xC000)],
+            0xC000..=0xFFFF => match (self.ram[1], &self.cartridge) {
+                (bank, _) if (bank as usize) < ROM_BANKS => {
+                    self.rom[bank as usize * ROM_BANK + (addr as usize - 0xC000)]
+                }
+                (bank, Some(cartridge)) => cartridge.read(bank, addr),
                 _ => open,
             },
         }
@@ -658,8 +684,12 @@ impl Bus for X16 {
                     self.banked[bank * BANK + (addr as usize - 0xA000)] = value;
                 }
             }
-            // ROM; a cartridge's, none.
-            0xC000..=0xFFFF => {}
+            // ROM, not written; a cartridge's, as it has it.
+            0xC000..=0xFFFF => {
+                if let (bank @ 32.., Some(cartridge)) = (self.ram[1], &mut self.cartridge) {
+                    cartridge.write(bank, addr, value);
+                }
+            }
         }
     }
 
@@ -847,8 +877,14 @@ impl Machine for X16 {
         }
     }
 
-    /// Its clock's RAM, saved as it's written.
+    /// Its clock's RAM, and its cartridge's NVRAM, saved as they're
+    /// written.
     fn keep_saved(&mut self, _closing: bool) {
+        if let (Some(path), Some(cartridge)) = (&self.cartridge_file, &mut self.cartridge)
+            && std::mem::take(&mut cartridge.nvram_written)
+        {
+            files::save_later(path, cartridge.nvram());
+        }
         let Some(path) = &self.nvram_file else { return };
         if std::mem::take(&mut self.i2c.rtc.ram_written) {
             files::save_later(path, self.i2c.rtc.ram.clone());
@@ -870,12 +906,19 @@ impl Machine for X16 {
     }
 
     fn identity(&self) -> String {
-        format!("Commander X16, ROM {:08X}", self.rom_crc)
+        let cartridge = self.cartridge.as_ref().map_or(String::new(), |cartridge| {
+            format!(", cartridge {:08X}", cartridge.crc)
+        });
+        format!("Commander X16, ROM {:08X}{cartridge}", self.rom_crc)
     }
 
     fn keep(&mut self, running: &mut X16) {
         use std::mem::take;
         self.rom = take(&mut running.rom);
+        if let (Some(cartridge), Some(running)) = (&mut self.cartridge, &mut running.cartridge) {
+            cartridge.keep(running);
+        }
+        self.cartridge_file = take(&mut running.cartridge_file);
         self.network = take(&mut running.network);
         self.vera.sd_card().image = running.vera.sd_card().image.take();
         self.typing = take(&mut running.typing);
@@ -948,8 +991,8 @@ pub fn game_files(path: &Path) -> Result<Vec<card::CardFile>, String> {
 
 /// Other machines' files, by their endings: a folder holding any isn't a
 /// game's.
-const OTHERS: [&str; 12] = [
-    "nes", "fds", "a26", "a78", "zip", "dsk", "do", "po", "nib", "woz", "hdv", "2mg",
+const OTHERS: [&str; 13] = [
+    "nes", "fds", "a26", "a78", "zip", "dsk", "do", "po", "nib", "woz", "hdv", "2mg", "crt",
 ];
 /// The most a game's folder holds, all of it going on its card.
 const GAME_FOLDER_MOST: u64 = 64 << 20;
@@ -993,11 +1036,40 @@ fn is_game_folder(folder: &Path) -> bool {
     true
 }
 
+/// Whether the file at `path` is a cartridge's, as x16emu's -cart has them:
+/// a .crt.
+pub fn is_cartridge(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case("crt"))
+}
+
+/// The cartridge in the file at `path`: a .crt, or an image of its banks
+/// from 32.
+pub fn cartridge(path: &Path) -> Result<Cartridge, String> {
+    let shown = path.display();
+    let bytes = files::read(path).map_err(|e| format!("{shown}: {e}"))?;
+    Cartridge::from_file(&bytes, is_cartridge(path)).map_err(|e| format!("{shown}: {e}"))
+}
+
 /// What's known of the X16 game at `path`, its file's `bytes` (a zip; or a
-/// program, of its folder's game, or alone), as `cpu_emu facts` says it:
-/// its CRC, and as its board, its program; or why it's not a game.
+/// program, of its folder's game, or alone; or a cartridge), as `cpu_emu
+/// facts` says it: its CRC, and as its board, its program, or that it's a
+/// cartridge and its ROM's size; or why it's not a game.
 pub fn facts_of(path: &Path, bytes: &[u8]) -> String {
     let crc = crate::host::zip::crc32(bytes);
+    if is_cartridge(path) {
+        let (board, problem) = match Cartridge::from_crt(bytes) {
+            Ok(cartridge) => (
+                format!(" CARTRIDGE {}K", cartridge.rom_size() / 1024),
+                String::new(),
+            ),
+            Err(problem) => (" CARTRIDGE".to_string(), problem),
+        };
+        return format!(
+            "{crc:08X}\tCOMMANDER X16{board}\t0\t0\t{problem}\t{}",
+            path.display()
+        );
+    }
     let game = game_of(path);
     let name = game
         .file_stem()
@@ -1129,13 +1201,21 @@ pub fn sd_card_file() -> Option<PathBuf> {
 }
 
 /// The X16 with the ROM at `rom`, turned on, its SD card the image at
-/// `sd_card`, if there's one.
-pub fn build(rom: &str, sd_card: Option<&str>) -> Result<CPU<X16>, String> {
+/// `sd_card`, if there's one; in its slot `cartridge`, if there's one, its
+/// NVRAM kept in the file it's given.
+pub fn build(
+    rom: &str,
+    sd_card: Option<&str>,
+    cartridge: Option<(Cartridge, Option<&Path>)>,
+) -> Result<CPU<X16>, String> {
     let path = Path::new(rom);
     let bytes = files::read(path).map_err(|e| format!("{rom}: {e}"))?;
     let mut x16 = X16::new(&bytes).map_err(|e| format!("{rom}: {e}"))?;
     if let Some(image) = sd_card {
         x16.vera.sd_card().image = Some(sd_card::Image::open(Path::new(image))?);
+    }
+    if let Some((cartridge, nvram)) = cartridge {
+        x16.insert(cartridge, nvram);
     }
     x16.name = path
         .parent()
@@ -1154,21 +1234,34 @@ pub fn size() -> (u32, u32) {
 }
 
 /// The X16 as `build` has it, run in a window, `fullscreen` or not, named
-/// for its `game`, if it's playing one; its state saved beside its SD
-/// card's image, or its ROM, with none.
+/// for its `game`, if it's playing one, or its cartridge; the cartridge at
+/// `cartridge` in its slot, if there's one, its NVRAM kept as a game's
+/// save is, its .srm; its state saved beside its cartridge, or its SD
+/// card's image, or its ROM, with neither.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn run(rom: &str, sd_card: Option<&str>, game: Option<&str>, fullscreen: bool) {
-    let mut cpu = build(rom, sd_card).unwrap_or_else(|e| panic!("{e}"));
+pub fn run(
+    rom: &str,
+    sd_card: Option<&str>,
+    game: Option<&str>,
+    cartridge_at: Option<&str>,
+    fullscreen: bool,
+) {
+    let nvram = cartridge_at.map(|at| saves::place(&Path::new(at).with_extension("srm")));
+    let inserted = cartridge_at.map(|at| {
+        let inserted = cartridge(Path::new(at)).unwrap_or_else(|e| panic!("{e}"));
+        (inserted, nvram.as_deref())
+    });
+    let mut cpu = build(rom, sd_card, inserted).unwrap_or_else(|e| panic!("{e}"));
     let before = Path::new(NVRAM_FILE);
     cpu.memory
         .keep_nvram(&saves::machine(NVRAM_SAVE, before), before);
     let phone_book = saves::machine(PHONE_BOOK_SAVE, Path::new(PHONE_BOOK_FILE));
     cpu.memory.network.modem.phone_book.keep_in(&phone_book);
-    if let Some(game) = game {
+    if let Some(game) = game.or(cartridge_at) {
         cpu.memory.name = game_name(Path::new(game));
     }
     let title = cpu.memory.title();
     let window = Window::new(&title, WIDTH, HEIGHT, size(), fullscreen);
-    let state = save_state::path(Path::new(sd_card.unwrap_or(rom)));
+    let state = save_state::path(Path::new(cartridge_at.or(sd_card).unwrap_or(rom)));
     Host::new(cpu, Box::new(window), state).run();
 }

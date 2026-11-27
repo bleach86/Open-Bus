@@ -65,9 +65,9 @@ const DISKS: [&str; 7] = ["dsk", "do", "po", "nib", "woz", "hdv", "2mg"];
 
 /// The extensions of games' files, left out of what's saved of them: a
 /// state of `Zelda.nes` is `Zelda.state`.
-const GAMES: [&str; 16] = [
-    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "rom", "img", "dsk", "do", "po", "nib", "woz",
-    "hdv", "2mg",
+const GAMES: [&str; 17] = [
+    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "crt", "rom", "img", "dsk", "do", "po", "nib",
+    "woz", "hdv", "2mg",
 ];
 
 impl Kind {

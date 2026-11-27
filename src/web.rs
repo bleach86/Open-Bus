@@ -280,18 +280,26 @@ impl Emulator {
 
     /// The Commander X16, its ROM `rom`, with `game` (a zip, or a program)
     /// on a card of its own, `card`, made if it isn't there yet; or with
-    /// none, "", to BASIC, `card` made blank. Its clock set to the time
-    /// where the page is, `local_seconds` after 1970 began; the RTC's RAM
-    /// kept in X16_NVRAM.
+    /// none, "", to BASIC, `card` made blank; or with a cartridge, `game` a
+    /// .crt, in its slot, `card` made blank if it isn't there, its NVRAM
+    /// kept in its .srm. Its clock set to the time where the page is,
+    /// `local_seconds` after 1970 began; the RTC's RAM kept in X16_NVRAM.
     pub fn x16(rom: &str, game: &str, card: &str, local_seconds: f64) -> Result<Emulator, String> {
         clock::set_local(local_seconds as i64);
         let card_path = Path::new(card);
-        if game.is_empty() {
+        let game_path = Path::new(game);
+        let cartridge = x16::is_cartridge(game_path);
+        if game.is_empty() || cartridge {
             x16::blank_card(card_path)?;
         } else {
-            x16::make_card(Path::new(game), card_path)?;
+            x16::make_card(game_path, card_path)?;
         }
-        let mut cpu = x16::build(rom, Some(card))?;
+        let nvram = game_path.with_extension("srm");
+        let inserted = match cartridge {
+            true => Some((x16::cartridge(game_path)?, Some(nvram.as_path()))),
+            false => None,
+        };
+        let mut cpu = x16::build(rom, Some(card), inserted)?;
         cpu.memory
             .keep_nvram(Path::new(X16_NVRAM), Path::new(X16_NVRAM));
         if !game.is_empty() {
@@ -301,7 +309,7 @@ impl Emulator {
         let host = Host::new(
             cpu,
             Box::new(Page(page.clone())),
-            save_state::path(card_path),
+            save_state::path(if cartridge { game_path } else { card_path }),
         );
         let (width, height) = x16::size();
         Ok(Emulator {

@@ -664,10 +664,11 @@ pub fn game(machine: &Value) -> Option<(String, Value)> {
 }
 
 /// Whether `path`'s a cartridge's game, as the library has them: an iNES
-/// image, a Disk System's, a 2600's, a 7800's, or a zip of one.
+/// image, a Disk System's, a 2600's, a 7800's, or a zip of one; an X16's
+/// program or cartridge.
 fn is_cartridge(path: &str) -> bool {
     let kind = path.rsplit('.').next().unwrap_or_default().to_lowercase();
-    ["nes", "fds", "a26", "a78", "bin", "zip", "prg"].contains(&kind.as_str())
+    ["nes", "fds", "a26", "a78", "bin", "zip", "prg", "crt"].contains(&kind.as_str())
 }
 
 /// A file as the page has one: its path, and its size.

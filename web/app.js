@@ -88,7 +88,7 @@ const isCard = (name) => name.startsWith(X16_CARDS) && kind(name) === 'img';
 const kind = (name) => name.split('.').pop().toLowerCase();
 /// A game's file: a .bin a 2600's or a 7800's, unless it's an Apple's ROM.
 const isGame = (name) =>
-    ['nes', 'fds', 'a26', 'a78', 'bin', 'zip', 'prg'].includes(kind(name)) && !isRom(name) && !isOurs(name);
+    ['nes', 'fds', 'a26', 'a78', 'bin', 'zip', 'prg', 'crt'].includes(kind(name)) && !isRom(name) && !isOurs(name);
 const isDisk = (name) => ['dsk', 'do', 'po', 'nib', 'woz', 'hdv', '2mg'].includes(kind(name));
 /// The consoles whose games are on the shelf of games, each its own tab; and
 /// which a game's is: as the emulator's said of it, else as its file says, a
@@ -1132,7 +1132,8 @@ async function playGame(machine) {
     if (native) {
         playNatively(await updateBusterm(machine));
     } else if (machine.kind === 'x16') {
-        const card = x16Card(machine.game);
+        // A cartridge's played with the X16's own card in it, as BASIC is.
+        const card = x16Card(machine.game && kind(machine.game) !== 'crt' ? machine.game : undefined);
         const x16 = () => Emulator.x16(X16_ROM, machine.game ?? '', card, localSeconds());
         start(x16, 'x16', [machine.game, card].filter(Boolean), machine);
     } else if (machine.kind === 'atari7800') {

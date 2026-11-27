@@ -300,8 +300,9 @@ fn library_settings(app: AppHandle) -> Result<Value, String> {
 /// The kinds of file the library has, a game's or a disk's: what's worth a
 /// watcher's noticing. Saves and states beside them change as games are
 /// played, and don't matter to it.
-const GAMES: [&str; 14] = [
-    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "dsk", "do", "po", "nib", "woz", "hdv", "2mg",
+const GAMES: [&str; 15] = [
+    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "crt", "dsk", "do", "po", "nib", "woz", "hdv",
+    "2mg",
 ];
 
 /// The folders added, watched for games coming and going, and the watcher.
@@ -1025,7 +1026,8 @@ fn command_line(app: &AppHandle, machine: &Value) -> Result<Vec<String>, String>
         // Its ROM, as it's been sorted into the library; the game on a card
         // of its own, with the saves, made the first time and kept, with
         // what it saves. With no game, the X16 itself, to BASIC, with a card
-        // of its own, blank to start with.
+        // of its own, blank to start with; that card in it, too, with a
+        // cartridge in its slot.
         let rom = folder(app, "library")?.join("x16-rom.bin");
         let mut line = vec!["x16".to_string(), rom.to_string_lossy().into_owned()];
         if let Some(game) = machine["game"].as_str() {
@@ -1094,18 +1096,21 @@ fn saves_root(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// The extensions of games' files, left out of what's saved of them, as the
 /// emulator has them (`host::saves`).
-const GAME_EXTENSIONS: [&str; 16] = [
-    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "rom", "img", "dsk", "do", "po", "nib", "woz",
-    "hdv", "2mg",
+const GAME_EXTENSIONS: [&str; 17] = [
+    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "crt", "rom", "img", "dsk", "do", "po", "nib",
+    "woz", "hdv", "2mg",
 ];
 
 /// The X16's card `machine`'s played from, as the emulator keeps it, with
 /// what's saved on it: its game's, by the game's name, its extension left
-/// out; or, with no game, the X16's own, for BASIC. One made before saves
-/// had a place of their own, in the app's `x16 cards`, moved there the
-/// first time it's wanted.
+/// out; or, with no game, or a cartridge, the X16's own, as BASIC has it.
+/// One made before saves had a place of their own, in the app's `x16
+/// cards`, moved there the first time it's wanted.
 fn x16_card(app: &AppHandle, machine: &Value) -> Result<PathBuf, String> {
-    let (name, before) = match machine["game"].as_str() {
+    let program = machine["game"]
+        .as_str()
+        .filter(|game| !game.to_ascii_lowercase().ends_with(".crt"));
+    let (name, before) = match program {
         Some(game) => {
             let game = allowed(app, game)?;
             let named = game

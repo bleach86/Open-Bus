@@ -46,7 +46,7 @@ mod tests {
             eprintln!("x16 test: no ROM; put a release's rom.bin in roms/x16/");
             return None;
         };
-        Some(x16::build(&rom.to_string_lossy(), None).unwrap())
+        Some(x16::build(&rom.to_string_lossy(), None, None).unwrap())
     }
 
     fn frames(cpu: &mut CPU<X16>, frames: usize) {
@@ -344,7 +344,7 @@ mod tests {
             eprintln!("x16 test: no SD card made; tools/make-x16-sd needs mtools");
             return;
         }
-        let mut cpu = x16::build(&rom.to_string_lossy(), image.to_str()).unwrap();
+        let mut cpu = x16::build(&rom.to_string_lossy(), image.to_str(), None).unwrap();
         frames(&mut cpu, 300);
         cpu.memory.type_text("10 print 6*7\nsave\"answer\"\n");
         frames(&mut cpu, 200);
@@ -367,7 +367,7 @@ mod tests {
         let mut image = x16::card::card(&files, clock::now()).unwrap();
         x16::card::stamp(&mut image, 1234);
         std::fs::write(&card, image).unwrap();
-        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str()).unwrap();
+        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 300);
         cpu.memory
             .type_text("dos\"md:saves\"\n10 print 6*7\nsave\"answer\"\nsave\"//saves/:deeper\"\n");
@@ -531,7 +531,7 @@ mod tests {
         let card = folder.with_extension("img");
         let _ = std::fs::remove_file(&card);
         x16::make_card(&folder, &card).unwrap();
-        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str()).unwrap();
+        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 400);
         let text = cpu.memory.screen_text().unwrap_or_default();
         assert!(text.contains("CARD OK\n\nREADY."), "the screen:\n{text}");
@@ -616,7 +616,7 @@ mod tests {
         let card = std::env::temp_dir().join(format!("cpu_emu_{}_x16_fx.img", std::process::id()));
         let files = [("FXTEST.PRG".to_string(), program)];
         std::fs::write(&card, x16::card::card(&files, clock::now()).unwrap()).unwrap();
-        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str()).unwrap();
+        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 300);
         cpu.memory.type_text("load\"fxtest.prg\"\nrun\n");
         let done = |cpu: &mut CPU<X16>| {

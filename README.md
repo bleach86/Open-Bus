@@ -17,7 +17,7 @@ install. Add your own games and it runs them.
 | **Apple II+ and IIe** | Original or enhanced IIe; Disk II with `.dsk`, `.do`, `.po`, `.nib` and `.woz`; a hard disk card; Mockingboards; a clock card; a Super Serial Card with a Hayes modem that dials BBSes on the internet |
 | **Atari 2600**        | The common bank-switching schemes, NTSC and PAL                                                                                                                                                        |
 | **Atari 7800**        | MARIA, POKEY cartridges, and 2600 games as the 7800 plays them                                                                                                                                         |
-| **Commander X16**     | 65C02 at 8 MHz, VERA video and sound, the YM2151, an SD card, the mouse, the RTC, SNES pads, and TexElec's network card with a Zimodem WiFi modem that dials BBSes                                     |
+| **Commander X16**     | 65C02 at 8 MHz, VERA video and sound, the YM2151, an SD card, cartridges, the mouse, the RTC, SNES pads, and TexElec's network card with a Zimodem WiFi modem that dials BBSes                         |
 | **Skink**             | A small 6502 computer of our own, built to run GeckOS                                                                                                                                                  |
 | **BASIC**             | A bare 6502 with Microsoft BASIC in a terminal                                                                                                                                                         |
 
