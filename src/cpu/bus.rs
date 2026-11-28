@@ -64,4 +64,29 @@ pub trait Bus {
     fn hand_back(&mut self) -> bool {
         false
     }
+
+    /// Whether the machine may do what's at `pc` itself, as `trap` does:
+    /// asked before every instruction, so it's to be quick.
+    fn traps(&self, _pc: u16) -> bool {
+        false
+    }
+
+    /// The routine at `registers.pc`, about to be run, done by the machine
+    /// itself, as an emulator's own in place of the ROM's (x16emu's HostFS
+    /// has the KERNAL's calls to a disk): the registers as it leaves them,
+    /// and returned from as RTS returns. Whether it did; if not, it's run.
+    fn trap(&mut self, _registers: &mut Registers) -> bool {
+        false
+    }
+}
+
+/// The CPU's registers, as a routine the machine does itself has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Registers {
+    pub pc: u16,
+    pub a: u8,
+    pub x: u8,
+    pub y: u8,
+    pub carry: bool,
+    pub zero: bool,
 }

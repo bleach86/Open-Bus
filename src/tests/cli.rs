@@ -127,27 +127,45 @@ fn an_apple_with_its_disks_and_cards() {
 }
 
 #[test]
-fn an_x16_game_on_its_own_card() {
+fn an_x16_game_from_its_folder_its_old_card_moved() {
     let cli = parse(&[
         "x16",
         "/library/x16-rom.bin",
         "--game=/games/Contra.zip",
-        "--sd=/cards/Contra.img",
-        "--files=/home/me/X16 Files",
+        "--old-card=/saves/x16/Contra.img",
     ]);
     let Some(Machine::X16 {
         rom,
         game,
         sd,
-        files,
+        fsroot,
+        cart,
+        old_card,
+        ram,
     }) = cli.machine
     else {
         panic!("not the X16: {cli:?}");
     };
+    assert_eq!(ram, 512, "as it's sold");
     assert_eq!(rom.as_deref(), Some("/library/x16-rom.bin"));
     assert_eq!(game.as_deref(), Some("/games/Contra.zip"));
-    assert_eq!(sd.as_deref(), Some("/cards/Contra.img"));
-    assert_eq!(files.as_deref(), Some("/home/me/X16 Files"));
+    assert_eq!(old_card.as_deref(), Some("/saves/x16/Contra.img"));
+    assert_eq!((sd, fsroot, cart), (None, None, None));
+    let cli = parse(&["x16", "--fsroot=/home/me/x16", "--ram=2048"]);
+    let Some(Machine::X16 { fsroot, ram, .. }) = cli.machine else {
+        panic!("not the X16: {cli:?}");
+    };
+    assert_eq!((fsroot.as_deref(), ram), (Some("/home/me/x16"), 2048));
+}
+
+#[test]
+fn an_x16_cartridge_in_its_slot() {
+    let cli = parse(&["x16", "--cart=/carts/Game.crt", "--sd=/cards/X16.img"]);
+    let Some(Machine::X16 { cart, sd, game, .. }) = cli.machine else {
+        panic!("not the X16: {cli:?}");
+    };
+    assert_eq!(cart.as_deref(), Some("/carts/Game.crt"));
+    assert_eq!((sd.as_deref(), game), (Some("/cards/X16.img"), None));
 }
 
 #[test]

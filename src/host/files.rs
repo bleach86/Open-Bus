@@ -136,3 +136,30 @@ pub fn list(path: &Path) -> io::Result<Vec<PathBuf>> {
 pub fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
+
+/// The file at `path` deleted.
+pub fn remove(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)
+}
+
+/// The file or folder at `from` moved to `to`.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// A folder made at `path`, its parent there already.
+pub fn make_folder(path: &Path) -> io::Result<()> {
+    std::fs::create_dir(path)
+}
+
+/// The empty folder at `path` deleted.
+pub fn remove_folder(path: &Path) -> io::Result<()> {
+    std::fs::remove_dir(path)
+}
+
+/// When the file at `path` was last written, in seconds after 1970 began.
+pub fn modified(path: &Path) -> Option<i64> {
+    let written = std::fs::metadata(path).ok()?.modified().ok()?;
+    let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_secs() as i64)
+}

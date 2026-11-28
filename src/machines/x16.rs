@@ -1,5 +1,6 @@
 //! The Commander X16: a WDC 65C02 at 8 MHz, 40K of RAM and 512K more in
-//! 8K banks, 32 banks of ROM, two 6522 VIAs, VERA's video, and an SMC on
+//! 8K banks (or up to 2M, as a board's fitted, x16emu's -ram), 32 banks of
+//! ROM, two 6522 VIAs, VERA's video, and an SMC on
 //! I2C with its keyboard; as its Programmer's Reference has it, and the X16
 //! emulator (x16emu, BSD-2) does.
 //!
@@ -11,7 +12,7 @@
 //! | `$9F20-$9F3F` | VERA                                           |
 //! | `$9F40-$9F41` | the YM2151                                     |
 //! | `$9F60-$9FFF` | the expansion cards': at `$9FE0`, the network card |
-//! | `$A000-$BFFF` | RAM, its bank of 64                            |
+//! | `$A000-$BFFF` | RAM, its bank of 64 (to 256, with 2M)          |
 //! | `$C000-$FFFF` | ROM, its bank of 32; 32 and up a cartridge's   |
 //!
 //! VIA 1's port A: PA0 and PA1 I2C's SDA and SCL, open drain as the
@@ -59,30 +60,33 @@
 #[cfg(test)]
 mod tests {
     mod card;
+    mod cartridge;
+    mod game;
+    mod host_fs;
     mod i2c;
     mod machine;
     mod network_card;
     mod sd_card;
-    mod shared_folder;
     mod vera;
     mod vera_audio;
     mod vera_fx;
 }
 
 pub mod card;
+pub mod cartridge;
+pub mod game;
+pub mod host_fs;
 pub mod i2c;
 pub mod keyboard;
 pub mod network_card;
 pub mod sd_card;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod shared_folder;
 pub mod vera;
 pub mod vera_audio;
 pub mod vera_fx;
 
 use crate::chips::via6522::Via6522;
 use crate::chips::ym2151::Ym2151;
-use crate::cpu::bus::Bus;
+use crate::cpu::bus::{Bus, Registers};
 use crate::cpu::{CPU, Variant};
 use crate::host::clock;
 use crate::host::display::{Gamepad, Key, Pointer, Scancode};
@@ -98,6 +102,8 @@ use crate::host::sound::Sampler;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::host::window::Window;
 use crate::host::zip::crc32;
+use cartridge::Cartridge;
+use host_fs::{Done, HostFs};
 use i2c::{Asked, I2c};
 use network_card::NetworkCard;
 use serde::{Deserialize, Serialize};
@@ -124,6 +130,9 @@ pub const NVRAM_SAVE: &str = "nvram.bin";
 /// with saves, or, with none kept apart, here.
 pub const PHONE_BOOK_FILE: &str = "roms/x16/zphonebook.txt";
 pub const PHONE_BOOK_SAVE: &str = "zphonebook.txt";
+/// Device 8 with no game, BASIC's and a cartridge's: a folder with the
+/// X16's saves, its name.
+pub const BASIC_FOLDER: &str = "BASIC";
 
 /// The KERNAL's keyboard buffer, KEYD, in RAM bank 0, and NDX, how many
 /// it holds, as they've been since R41, and as x16emu has them.
@@ -138,6 +147,8 @@ const ISO: u8 = 0x40;
 const RAM_TOP: usize = 0x9F00;
 const BANK: usize = 0x2000;
 const RAM_BANKS: usize = 64;
+/// The most it's fitted with: 2M, 256 banks, all `$00` can pick.
+pub const RAM_KB_MOST: u32 = 2048;
 const ROM_BANK: usize = 0x4000;
 const ROM_BANKS: usize = 32;
 /// Cycles more for an access at 2 MHz.
@@ -226,15 +237,34 @@ pub struct X16 {
     powered_off: bool,
     /// Cycles besides those ticked, for slow accesses.
     stolen: u32,
+    /// The cartridge in its slot, if there's one: its RAM's in a state.
+    pub cartridge: Option<Cartridge>,
+    /// Where its cartridge's NVRAM is kept, if it has any.
+    #[serde(skip)]
+    cartridge_file: Option<PathBuf>,
+    /// Device 8, a folder of the host's, if it is (`host_fs`), and where
+    /// the KERNAL keeps its STATUS and CMDR-DOS's flags; its program, to
+    /// be loaded and run at BASIC's first prompt, and again after a reset.
+    #[serde(skip)]
+    pub host_fs: Option<HostFs>,
+    #[serde(skip)]
+    kernal_status: Option<u16>,
+    #[serde(skip)]
+    dos_flags: Option<u16>,
+    #[serde(skip)]
+    starting: bool,
+    #[serde(skip)]
+    has_program: bool,
     #[serde(skip)]
     rom: Vec<u8>,
     /// The keys typed, waiting for room in the SMC.
     #[serde(skip)]
     typing: VecDeque<u8>,
-    /// What's pasted, in PETSCII, waiting for room in the KERNAL's keyboard
-    /// buffer.
+    /// What's pasted, waiting for room in the KERNAL's keyboard buffer:
+    /// each character in PETSCII and in ISO-8859-15, the one put in the
+    /// one the KERNAL's in as it's put there.
     #[serde(skip)]
-    pasting: VecDeque<u8>,
+    pasting: VecDeque<(Option<u8>, Option<u8>)>,
     #[serde(skip)]
     gamepads: [Gamepad; 2],
     #[serde(skip)]
@@ -302,6 +332,13 @@ impl X16 {
             resetting: false,
             powered_off: false,
             stolen: 0,
+            cartridge: None,
+            cartridge_file: None,
+            host_fs: None,
+            kernal_status: None,
+            dos_flags: None,
+            starting: false,
+            has_program: false,
             rom: flash,
             typing: VecDeque::new(),
             pasting: VecDeque::new(),
@@ -332,9 +369,135 @@ impl X16 {
         self.vera.reset();
         self.ym = Ym2151::new();
         self.network.reset();
+        if let Some(fs) = &mut self.host_fs {
+            fs.reset();
+        }
+        self.starting = self.has_program;
         self.port_a_changed();
         self.port_b_changed();
         self.count();
+    }
+
+    /// Device 8 the folder `root`, as x16emu's HostFS has it, starting in
+    /// `start_in`; `program`, if there's one, loaded and run at BASIC's
+    /// first prompt, as x16emu's -prg and -run have it, `LOAD":*",8,1`.
+    pub fn share_folder(&mut self, root: &Path, start_in: &Path, program: Option<PathBuf>) {
+        self.has_program = program.is_some();
+        self.starting = self.has_program;
+        self.host_fs = Some(HostFs::new(root, start_in, program));
+        // As x16emu finds them: STATUS from READST's LDA, ORA and STA of
+        // it; CMDR-DOS's flags from ACPTR's first instruction, a BIT.
+        let rom = |addr: u16| self.rom[addr as usize - 0xC000];
+        let word = |addr: u16| u16::from_le_bytes([rom(addr), rom(addr + 1)]);
+        let readst = word(0xFFB8);
+        self.kernal_status = (rom(0xFFB7) == 0x4C && (0xC000..0xFFF0).contains(&readst))
+            .then(|| {
+                let at = [readst + 1, readst + 4, readst + 7].map(word);
+                let ops = [rom(readst), rom(readst + 3), rom(readst + 6)];
+                (ops == [0xAD, 0x0D, 0x8D] && at[0] == at[1] && at[0] == at[2]).then_some(at[0])
+            })
+            .flatten();
+        let acptr = word(0xFFA6);
+        self.dos_flags = (rom(0xFFA5) == 0x4C && (0xC000..0xFFF0).contains(&acptr))
+            .then(|| (rom(acptr) == 0x2C).then(|| word(acptr + 1)))
+            .flatten()
+            .filter(|flags| (0x0200..0x0400).contains(flags));
+    }
+
+    /// What's at `addr` of the ROM bank `$01` has, or the cartridge's, as
+    /// it's read without its being a read.
+    fn peek_rom(&self, addr: u16) -> u8 {
+        match (self.ram[1] as usize, &self.cartridge) {
+            (bank, _) if bank < ROM_BANKS => self.rom[bank * ROM_BANK + (addr as usize - 0xC000)],
+            (bank, Some(cartridge)) => cartridge.read(bank as u8, addr),
+            _ => 0,
+        }
+    }
+
+    /// Whether the ROM bank in is the KERNAL's, as x16emu tells it: "MIST"
+    /// at `$FFF6`, or at `$C008`.
+    fn is_kernal(&self) -> bool {
+        let says = |at: u16| (0..4).map(|i| self.peek_rom(at + i)).eq(*b"MIST");
+        says(0xFFF6) || says(0xC008)
+    }
+
+    /// The KERNAL's call at `registers.pc` done by device 8's folder, if it's
+    /// one of those x16emu does (its IEEE calls), and the folder's: the
+    /// registers as it leaves them, STATUS as it says, CMDR-DOS's flags
+    /// its; whether it was. BASIC's first prompt, its program's typed.
+    fn host_call(&mut self, registers: &mut Registers) -> bool {
+        if registers.pc == 0xFFCF {
+            if std::mem::take(&mut self.starting) {
+                self.type_text("LOAD\":*\",8,1\nRUN\n");
+            }
+            return false;
+        }
+        if !self.is_kernal() {
+            return false;
+        }
+        let Some(mut fs) = self.host_fs.take() else {
+            return false;
+        };
+        let mut after = *registers;
+        let at = u16::from_le_bytes([registers.x, registers.y]);
+        let (a, carry) = (registers.a, registers.carry);
+        let counted = |done: Done, count: u16, after: &mut Registers| {
+            if done != Done::Unsupported {
+                [after.x, after.y] = count.to_le_bytes();
+                after.carry = false;
+            }
+            done
+        };
+        let done = match registers.pc {
+            0xFF44 => {
+                let (done, count) = fs.macptr(self, at, a, carry);
+                counted(done, count, &mut after)
+            }
+            0xFEB1 => {
+                let (done, count) = fs.mciout(self, at, a, carry);
+                counted(done, count, &mut after)
+            }
+            0xFF93 => fs.second(a),
+            0xFF96 => fs.tksa(a),
+            0xFFA5 => {
+                let (done, byte) = fs.acptr();
+                (after.a, after.carry, after.zero) = (byte, false, byte == 0);
+                done
+            }
+            0xFFA8 => {
+                after.carry = false;
+                fs.ciout(a)
+            }
+            0xFFAB => fs.untalk(),
+            0xFFAE => fs.unlisten(),
+            0xFFB1 => {
+                after.carry = false;
+                fs.listen(a)
+            }
+            0xFFB4 => {
+                after.carry = false;
+                fs.talk(a)
+            }
+            _ => Done::NotOurs,
+        };
+        let flags = (fs.active, fs.error_flag);
+        self.host_fs = Some(fs);
+        match done {
+            Done::NotOurs => return false,
+            Done::Unsupported => after.carry = true,
+            Done::Status(status) => {
+                if let (Some(status), Some(at)) = (status, self.kernal_status) {
+                    self.ram[at as usize] = status;
+                }
+            }
+        }
+        if let Some(at) = self.dos_flags {
+            let (active, error) = flags;
+            let kept = self.ram[at as usize] & !0x30;
+            self.ram[at as usize] = kept | (active as u8) << 4 | (error as u8) << 5;
+        }
+        *registers = after;
+        true
     }
 
     /// VIA 1's port A as it's set: I2C's lines as the CPU has them, and
@@ -481,6 +644,34 @@ impl X16 {
         self.nvram_file = Some(path.to_path_buf());
     }
 
+    /// Its banked RAM, `kb` of it, in 8K banks, as x16emu's -ram has it: a
+    /// multiple of 8, to 2M; the banks past it nothing, as with 512K.
+    pub fn set_ram_kb(&mut self, kb: u32) -> Result<(), String> {
+        if kb == 0 || !kb.is_multiple_of(8) || kb > RAM_KB_MOST {
+            return Err(format!("{kb}K of RAM: it's to be a multiple of 8, to 2048"));
+        }
+        self.banked = vec![0; kb as usize * 1024];
+        Ok(())
+    }
+
+    /// How many 8K banks of RAM it has.
+    fn ram_banks(&self) -> usize {
+        self.banked.len() / BANK
+    }
+
+    /// `cartridge` put in its slot, as it's off: its NVRAM, if it has any,
+    /// read from the file at `path`, if it's there, and kept there as it's
+    /// written.
+    pub fn insert(&mut self, mut cartridge: Cartridge, path: Option<&Path>) {
+        if let Some(path) = path.filter(|_| cartridge.has_nvram()) {
+            if let Ok(saved) = files::read(path) {
+                cartridge.restore_nvram(&saved);
+            }
+            self.cartridge_file = Some(path.to_path_buf());
+        }
+        self.cartridge = Some(cartridge);
+    }
+
     /// The keys typed moved on to the SMC, as it has room.
     fn type_on(&mut self) {
         while let Some(&code) = self.typing.front() {
@@ -607,12 +798,17 @@ impl Bus for X16 {
                 open
             }
             0xA000..=0xBFFF => match self.ram[0] as usize {
-                bank if bank < RAM_BANKS => self.banked[bank * BANK + (addr as usize - 0xA000)],
+                bank if bank < self.ram_banks() => {
+                    self.banked[bank * BANK + (addr as usize - 0xA000)]
+                }
                 _ => open,
             },
             0xC000..=0xFFFF if self.vector_pull => self.rom[addr as usize - 0xC000],
-            0xC000..=0xFFFF => match self.ram[1] as usize {
-                bank if bank < ROM_BANKS => self.rom[bank * ROM_BANK + (addr as usize - 0xC000)],
+            0xC000..=0xFFFF => match (self.ram[1], &self.cartridge) {
+                (bank, _) if (bank as usize) < ROM_BANKS => {
+                    self.rom[bank as usize * ROM_BANK + (addr as usize - 0xC000)]
+                }
+                (bank, Some(cartridge)) => cartridge.read(bank, addr),
                 _ => open,
             },
         }
@@ -654,12 +850,17 @@ impl Bus for X16 {
             }
             0x9FA0..=0x9FFF => self.slow(),
             0xA000..=0xBFFF => {
-                if let bank @ 0..RAM_BANKS = self.ram[0] as usize {
+                let bank = self.ram[0] as usize;
+                if bank < self.ram_banks() {
                     self.banked[bank * BANK + (addr as usize - 0xA000)] = value;
                 }
             }
-            // ROM; a cartridge's, none.
-            0xC000..=0xFFFF => {}
+            // ROM, not written; a cartridge's, as it has it.
+            0xC000..=0xFFFF => {
+                if let (bank @ 32.., Some(cartridge)) = (self.ram[1], &mut self.cartridge) {
+                    cartridge.write(bank, addr, value);
+                }
+            }
         }
     }
 
@@ -696,15 +897,28 @@ impl Bus for X16 {
         if masked || self.pasting.is_empty() {
             return;
         }
+        let iso = self.ram[MODE] & ISO != 0;
         let mut held = self.banked[NDX] as usize;
         while held < KEYD_SIZE {
-            let Some(c) = self.pasting.pop_front() else {
+            let Some((petscii, in_iso)) = self.pasting.pop_front() else {
                 break;
             };
-            self.banked[KEYD + held] = c;
-            held += 1;
+            if let Some(c) = if iso { in_iso } else { petscii } {
+                self.banked[KEYD + held] = c;
+                held += 1;
+            }
         }
         self.banked[NDX] = held as u8;
+    }
+
+    /// The KERNAL's calls x16emu's HostFS has, from `$FEA8` up, with device
+    /// 8 a folder.
+    fn traps(&self, pc: u16) -> bool {
+        pc >= 0xFEA8 && self.host_fs.is_some()
+    }
+
+    fn trap(&mut self, registers: &mut Registers) -> bool {
+        self.host_call(registers)
     }
 
     fn irq(&self) -> bool {
@@ -785,17 +999,18 @@ impl Machine for X16 {
     }
 
     /// Text pasted, into the KERNAL's keyboard buffer, as fast as it's
-    /// taken, as x16emu pastes: its letters as they're written; but with
-    /// none in lower case, all of them unshifted, as letters, not the
-    /// graphics they'd be shifted in the X16's first character set, upper
-    /// case and graphics.
+    /// taken, as x16emu pastes: in PETSCII, its letters as they're
+    /// written; but with none in lower case, all of them unshifted, as
+    /// letters, not the graphics they'd be shifted in the X16's first
+    /// character set, upper case and graphics. Or, if the KERNAL's in ISO
+    /// mode as it's put in, in ISO-8859-15, as it's written.
     fn type_text(&mut self, text: &str) {
-        let mut text = text.replace("\r\n", "\n");
-        if !text.bytes().any(|c| c.is_ascii_lowercase()) {
-            text.make_ascii_lowercase();
-        }
-        self.pasting
-            .extend(text.chars().filter_map(keyboard::petscii));
+        let text = text.replace("\r\n", "\n");
+        let fold = !text.bytes().any(|c| c.is_ascii_lowercase());
+        self.pasting.extend(text.chars().map(|c| {
+            let petscii = keyboard::petscii(if fold { c.to_ascii_lowercase() } else { c });
+            (petscii, keyboard::iso(c))
+        }));
     }
 
     fn screen_text(&self) -> Option<String> {
@@ -822,7 +1037,11 @@ impl Machine for X16 {
 
     fn light(&mut self) -> bool {
         let card = std::mem::take(&mut self.vera.sd_card().used);
-        self.i2c.smc.activity_light || card
+        let folder = self
+            .host_fs
+            .as_mut()
+            .is_some_and(|fs| std::mem::take(&mut fs.used));
+        self.i2c.smc.activity_light || card || folder
     }
 
     /// A mouse while a program has it on: as the KERNAL's asked the SMC
@@ -847,8 +1066,17 @@ impl Machine for X16 {
         }
     }
 
-    /// Its clock's RAM, saved as it's written.
-    fn keep_saved(&mut self, _closing: bool) {
+    /// Its clock's RAM, and its cartridge's NVRAM, saved as they're
+    /// written.
+    fn keep_saved(&mut self, closing: bool) {
+        if let (true, Some(fs)) = (closing, &mut self.host_fs) {
+            fs.flush();
+        }
+        if let (Some(path), Some(cartridge)) = (&self.cartridge_file, &mut self.cartridge)
+            && std::mem::take(&mut cartridge.nvram_written)
+        {
+            files::save_later(path, cartridge.nvram());
+        }
         let Some(path) = &self.nvram_file else { return };
         if std::mem::take(&mut self.i2c.rtc.ram_written) {
             files::save_later(path, self.i2c.rtc.ram.clone());
@@ -870,12 +1098,27 @@ impl Machine for X16 {
     }
 
     fn identity(&self) -> String {
-        format!("Commander X16, ROM {:08X}", self.rom_crc)
+        let cartridge = self.cartridge.as_ref().map_or(String::new(), |cartridge| {
+            format!(", cartridge {:08X}", cartridge.crc)
+        });
+        // Its RAM, if it's not as it's sold, 512K.
+        let ram = match self.ram_banks() {
+            RAM_BANKS => String::new(),
+            banks => format!(", {}K RAM", banks * 8),
+        };
+        format!("Commander X16, ROM {:08X}{ram}{cartridge}", self.rom_crc)
     }
 
     fn keep(&mut self, running: &mut X16) {
         use std::mem::take;
         self.rom = take(&mut running.rom);
+        if let (Some(cartridge), Some(running)) = (&mut self.cartridge, &mut running.cartridge) {
+            cartridge.keep(running);
+        }
+        self.cartridge_file = take(&mut running.cartridge_file);
+        self.host_fs = running.host_fs.take();
+        (self.kernal_status, self.dos_flags) = (running.kernal_status, running.dos_flags);
+        (self.starting, self.has_program) = (running.starting, running.has_program);
         self.network = take(&mut running.network);
         self.vera.sd_card().image = running.vera.sd_card().image.take();
         self.typing = take(&mut running.typing);
@@ -948,8 +1191,8 @@ pub fn game_files(path: &Path) -> Result<Vec<card::CardFile>, String> {
 
 /// Other machines' files, by their endings: a folder holding any isn't a
 /// game's.
-const OTHERS: [&str; 12] = [
-    "nes", "fds", "a26", "a78", "zip", "dsk", "do", "po", "nib", "woz", "hdv", "2mg",
+const OTHERS: [&str; 13] = [
+    "nes", "fds", "a26", "a78", "zip", "dsk", "do", "po", "nib", "woz", "hdv", "2mg", "crt",
 ];
 /// The most a game's folder holds, all of it going on its card.
 const GAME_FOLDER_MOST: u64 = 64 << 20;
@@ -993,11 +1236,40 @@ fn is_game_folder(folder: &Path) -> bool {
     true
 }
 
+/// Whether the file at `path` is a cartridge's, as x16emu's -cart has them:
+/// a .crt.
+pub fn is_cartridge(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case("crt"))
+}
+
+/// The cartridge in the file at `path`: a .crt, or an image of its banks
+/// from 32.
+pub fn cartridge(path: &Path) -> Result<Cartridge, String> {
+    let shown = path.display();
+    let bytes = files::read(path).map_err(|e| format!("{shown}: {e}"))?;
+    Cartridge::from_file(&bytes, is_cartridge(path)).map_err(|e| format!("{shown}: {e}"))
+}
+
 /// What's known of the X16 game at `path`, its file's `bytes` (a zip; or a
-/// program, of its folder's game, or alone), as `cpu_emu facts` says it:
-/// its CRC, and as its board, its program; or why it's not a game.
+/// program, of its folder's game, or alone; or a cartridge), as `cpu_emu
+/// facts` says it: its CRC, and as its board, its program, or that it's a
+/// cartridge and its ROM's size; or why it's not a game.
 pub fn facts_of(path: &Path, bytes: &[u8]) -> String {
     let crc = crate::host::zip::crc32(bytes);
+    if is_cartridge(path) {
+        let (board, problem) = match Cartridge::from_crt(bytes) {
+            Ok(cartridge) => (
+                format!(" CARTRIDGE {}K", cartridge.rom_size() / 1024),
+                String::new(),
+            ),
+            Err(problem) => (" CARTRIDGE".to_string(), problem),
+        };
+        return format!(
+            "{crc:08X}\tCOMMANDER X16{board}\t0\t0\t{problem}\t{}",
+            path.display()
+        );
+    }
     let game = game_of(path);
     let name = game
         .file_stem()
@@ -1050,12 +1322,10 @@ pub fn game_name(path: &Path) -> String {
         .map_or(String::new(), |name| name.to_string_lossy().into_owned())
 }
 
-/// The card at `card` for the game at `game` (a zip, a folder, or a
-/// program, `game_of`), made if it isn't there yet: its files, and
-/// AUTOBOOT.X16 to run it. Once made, it's kept, and what the game saves on
-/// it with it; made again when the game's files change, the game's new ones
-/// on it and the rest of what was on it kept. A card Open Bus didn't make
-/// is left as it is.
+/// The card at `card` made for the game at `game`, as Open Bus played an
+/// X16 game from a card of its own before its folder was device 8: for the
+/// tests of what's on one moved into its game's folder (`game::move_card`).
+#[cfg(test)]
 pub fn make_card(game: &Path, card: &Path) -> Result<(), String> {
     let game = &game_of(game);
     let name = game
@@ -1121,21 +1391,22 @@ pub fn blank_card(card: &Path) -> Result<(), String> {
     files::save(card, &image).map_err(|e| format!("{}: {e}", card.display()))
 }
 
-/// Its SD card's image, as it's looked for: roms/x16/sdcard.img, if it's
-/// there.
-pub fn sd_card_file() -> Option<PathBuf> {
-    let image = Path::new(ROM_FOLDER).join("sdcard.img");
-    image.exists().then_some(image)
-}
-
 /// The X16 with the ROM at `rom`, turned on, its SD card the image at
-/// `sd_card`, if there's one.
-pub fn build(rom: &str, sd_card: Option<&str>) -> Result<CPU<X16>, String> {
+/// `sd_card`, if there's one; in its slot `cartridge`, if there's one, its
+/// NVRAM kept in the file it's given.
+pub fn build(
+    rom: &str,
+    sd_card: Option<&str>,
+    cartridge: Option<(Cartridge, Option<&Path>)>,
+) -> Result<CPU<X16>, String> {
     let path = Path::new(rom);
     let bytes = files::read(path).map_err(|e| format!("{rom}: {e}"))?;
     let mut x16 = X16::new(&bytes).map_err(|e| format!("{rom}: {e}"))?;
     if let Some(image) = sd_card {
         x16.vera.sd_card().image = Some(sd_card::Image::open(Path::new(image))?);
+    }
+    if let Some((cartridge, nvram)) = cartridge {
+        x16.insert(cartridge, nvram);
     }
     x16.name = path
         .parent()
@@ -1153,22 +1424,69 @@ pub fn size() -> (u32, u32) {
     ((WIDTH * 3 / 2) as u32, (HEIGHT * 3 / 2) as u32)
 }
 
-/// The X16 as `build` has it, run in a window, `fullscreen` or not, named
-/// for its `game`, if it's playing one; its state saved beside its SD
-/// card's image, or its ROM, with none.
+/// Device 8: an SD card's image, or a folder of the host's, as it's played
+/// from (`game::Played`).
+pub enum Drive {
+    Card(String),
+    Folder(game::Played),
+}
+
+/// The X16 as `build` has it, run in a window, `fullscreen` or not, device
+/// 8 `drive`, named for its `game`, if it's playing one, or its cartridge;
+/// the cartridge at `cartridge_at` in its slot, if there's one, its NVRAM
+/// kept as a game's save is, its .srm; its state saved as its cartridge's,
+/// or its game's, or its SD card's, or its ROM's, with none. Its banked RAM
+/// `ram_kb`.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn run(rom: &str, sd_card: Option<&str>, game: Option<&str>, fullscreen: bool) {
-    let mut cpu = build(rom, sd_card).unwrap_or_else(|e| panic!("{e}"));
+pub fn run(
+    rom: &str,
+    drive: Drive,
+    game: Option<&str>,
+    cartridge_at: Option<&str>,
+    ram_kb: u32,
+    fullscreen: bool,
+) {
+    let sd_card = match &drive {
+        Drive::Card(card) => Some(card.clone()),
+        Drive::Folder(_) => None,
+    };
+    let sd_card = sd_card.as_deref();
+    let nvram = cartridge_at.map(|at| saves::place(&Path::new(at).with_extension("srm")));
+    let inserted = cartridge_at.map(|at| {
+        let inserted = cartridge(Path::new(at)).unwrap_or_else(|e| panic!("{e}"));
+        (inserted, nvram.as_deref())
+    });
+    let mut cpu = build(rom, sd_card, inserted).unwrap_or_else(|e| panic!("{e}"));
+    cpu.memory
+        .set_ram_kb(ram_kb)
+        .unwrap_or_else(|e| panic!("{e}"));
+    if let Drive::Folder(played) = drive {
+        cpu.memory
+            .share_folder(&played.root, &played.start_in, played.program);
+    }
     let before = Path::new(NVRAM_FILE);
     cpu.memory
         .keep_nvram(&saves::machine(NVRAM_SAVE, before), before);
     let phone_book = saves::machine(PHONE_BOOK_SAVE, Path::new(PHONE_BOOK_FILE));
     cpu.memory.network.modem.phone_book.keep_in(&phone_book);
-    if let Some(game) = game {
+    if let Some(game) = game.or(cartridge_at) {
         cpu.memory.name = game_name(Path::new(game));
     }
     let title = cpu.memory.title();
     let window = Window::new(&title, WIDTH, HEIGHT, size(), fullscreen);
-    let state = save_state::path(Path::new(sd_card.unwrap_or(rom)));
+    let first = cartridge_at.or(game).or(sd_card).unwrap_or(rom);
+    let state = save_state::path(Path::new(first));
     Host::new(cpu, Box::new(window), state).run();
+}
+
+/// The X16's memory as device 8's folder reads and writes it, MACPTR's and
+/// MCIOUT's: as the CPU does.
+impl host_fs::Memory for X16 {
+    fn read(&mut self, addr: u16) -> u8 {
+        Bus::read(self, addr)
+    }
+
+    fn write(&mut self, addr: u16, value: u8) {
+        Bus::write(self, addr, value)
+    }
 }

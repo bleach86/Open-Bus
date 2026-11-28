@@ -112,6 +112,7 @@
           <button data-section="library">Library</button>
           <button data-section="playing">Playing</button>
           <button data-section="nes-settings">NES</button>
+          <button data-section="x16-settings">Commander X16</button>
           <button data-section="look">Look</button>
           <button data-section="controls">Controls</button>
           <button data-section="system">System files</button>
@@ -255,6 +256,23 @@
           >
         </div>
 
+        <div id="pane-x16-settings" class="pane" hidden>
+          <h2>Commander X16</h2>
+          <label class="setting"
+            ><span class="setting-text"
+              >Memory<small
+                >Its banked RAM, as a board's fitted: 512K as it's sold, up to
+                2M. A game can have its own.</small
+              ></span
+            ><select id="x16-memory">
+              <option value="512">512K</option>
+              <option value="1024">1M</option>
+              <option value="1536">1.5M</option>
+              <option value="2048">2M</option>
+            </select></label
+          >
+        </div>
+
         <div id="pane-look" class="pane" hidden>
           <h2>Look</h2>
           <label class="setting for-desktop"
@@ -329,16 +347,16 @@
             <button id="saves-default" hidden>Back to the default</button>
           </p>
           <ul id="saves-kinds" class="rows"></ul>
-          <h3>The X16's files</h3>
+          <h3>The Commander X16's folder</h3>
           <p class="about">
-            One folder on this computer, on every Commander X16 program's SD
-            card as its FILES folder: what's downloaded there, and what you put
-            there to upload. In <span id="x16-files-where"></span>.
+            With the saves, in <code>saves/x16</code>: each X16 zip's game,
+            unpacked into a folder of its name the first time you play it, and
+            played from there, so what it saves goes in that folder with its
+            files; and <code>BASIC</code>, the X16's drive with no game. A game
+            that's a folder in your library is played from that folder.
           </p>
           <p class="actions">
-            <button id="x16-files-open">Open the X16's folder</button>
-            <button id="x16-files-change">Change the X16's folder…</button>
-            <button id="x16-files-default" hidden>Back to the default</button>
+            <button id="x16-folder-open">Open the X16's folder</button>
           </p>
         </div>
       </section>
@@ -658,6 +676,16 @@
                 <option value="ones">All $FF</option>
                 <option value="zeros">All $00</option>
                 <option value="random">Random</option>
+              </select></label
+            >
+            <label data-for="x16"
+              >Memory
+              <select data-setting="memory">
+                <option value="">As in Settings</option>
+                <option value="512">512K</option>
+                <option value="1024">1M</option>
+                <option value="1536">1.5M</option>
+                <option value="2048">2M</option>
               </select></label
             >
             <label class="for-desktop"

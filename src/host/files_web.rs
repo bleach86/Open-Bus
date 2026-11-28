@@ -13,6 +13,9 @@ thread_local! {
     static FILES: RefCell<BTreeMap<PathBuf, Vec<u8>>> = const { RefCell::new(BTreeMap::new()) };
     static WRITTEN: RefCell<BTreeSet<PathBuf>> = const { RefCell::new(BTreeSet::new()) };
     static CHANGED: RefCell<BTreeMap<PathBuf, BTreeSet<u32>>> = const { RefCell::new(BTreeMap::new()) };
+    /// Folders made with nothing in them yet: the rest are their files'.
+    static FOLDERS: RefCell<BTreeSet<PathBuf>> = const { RefCell::new(BTreeSet::new()) };
+    static REMOVED: RefCell<BTreeSet<PathBuf>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// A part of a file, as it's told changed.
@@ -33,6 +36,12 @@ pub fn put(path: &Path, bytes: Vec<u8>) {
 /// The files written since this was last asked, for the page to keep.
 pub fn written() -> Vec<PathBuf> {
     WRITTEN.with_borrow_mut(|written| std::mem::take(written).into_iter().collect())
+}
+
+/// The files deleted since this was last asked, for the page to delete
+/// too.
+pub fn removed() -> Vec<PathBuf> {
+    REMOVED.with_borrow_mut(|removed| std::mem::take(removed).into_iter().collect())
 }
 
 /// The files with parts written over since the page took them.
@@ -61,6 +70,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 
 pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     put(path, bytes.to_vec());
+    REMOVED.with_borrow_mut(|removed| removed.remove(path));
     CHANGED.with_borrow_mut(|changed| changed.remove(path));
     WRITTEN.with_borrow_mut(|written| written.insert(path.to_path_buf()));
     Ok(())
@@ -120,20 +130,99 @@ pub fn read_only(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// A folder: one made, or one a file's in, however deep.
 pub fn is_folder(path: &Path) -> bool {
-    FILES.with_borrow(|files| files.keys().any(|file| file.parent() == Some(path)))
+    FOLDERS.with_borrow(|folders| folders.iter().any(|folder| folder.starts_with(path)))
+        || FILES.with_borrow(|files| {
+            files
+                .keys()
+                .any(|file| file != path && file.starts_with(path))
+        })
 }
 
+/// What's in the folder at `path`: its files, and its folders, those made
+/// and those its files are in.
 pub fn list(path: &Path) -> io::Result<Vec<PathBuf>> {
-    Ok(FILES.with_borrow(|files| {
-        files
-            .keys()
-            .filter(|file| file.parent() == Some(path))
-            .cloned()
-            .collect()
-    }))
+    let mut found = BTreeSet::new();
+    let mut add = |inside: &Path| {
+        if let Ok(rest) = inside.strip_prefix(path)
+            && let Some(first) = rest.components().next()
+            && inside != path
+        {
+            found.insert(path.join(first));
+        }
+    };
+    FILES.with_borrow(|files| files.keys().for_each(|file| add(file)));
+    FOLDERS.with_borrow(|folders| folders.iter().for_each(|folder| add(folder)));
+    Ok(found.into_iter().collect())
 }
 
 pub fn canonical(path: &Path) -> PathBuf {
     path.to_path_buf()
+}
+
+pub fn remove(path: &Path) -> io::Result<()> {
+    FILES
+        .with_borrow_mut(|files| files.remove(path))
+        .ok_or_else(|| not_found(path))?;
+    WRITTEN.with_borrow_mut(|written| written.remove(path));
+    CHANGED.with_borrow_mut(|changed| changed.remove(path));
+    REMOVED.with_borrow_mut(|removed| removed.insert(path.to_path_buf()));
+    Ok(())
+}
+
+/// The file, or the folder and all in it, at `from` moved to `to`.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let moving: Vec<PathBuf> = FILES.with_borrow(|files| {
+        files
+            .keys()
+            .filter(|file| file.starts_with(from))
+            .cloned()
+            .collect()
+    });
+    let folder = FOLDERS.with_borrow_mut(|folders| folders.remove(from));
+    if moving.is_empty() && !folder {
+        return Err(not_found(from));
+    }
+    for file in moving {
+        let bytes = read(&file)?;
+        let moved = to.join(file.strip_prefix(from).unwrap_or(Path::new("")));
+        remove(&file)?;
+        save(if file == from { to } else { &moved }, &bytes)?;
+    }
+    if folder {
+        FOLDERS.with_borrow_mut(|folders| folders.insert(to.to_path_buf()));
+    }
+    Ok(())
+}
+
+pub fn make_folder(path: &Path) -> io::Result<()> {
+    if exists(path) || is_folder(path) {
+        return Err(io::Error::new(ErrorKind::AlreadyExists, "already there"));
+    }
+    FOLDERS.with_borrow_mut(|folders| folders.insert(path.to_path_buf()));
+    Ok(())
+}
+
+/// The folder at `path` deleted, if there's nothing in it.
+pub fn remove_folder(path: &Path) -> io::Result<()> {
+    if FILES.with_borrow(|files| files.keys().any(|file| file.starts_with(path))) {
+        return Err(io::Error::new(ErrorKind::DirectoryNotEmpty, "not empty"));
+    }
+    let made = FOLDERS.with_borrow_mut(|folders| {
+        let inside = folders
+            .iter()
+            .any(|folder| folder != path && folder.starts_with(path));
+        (!inside).then(|| folders.remove(path))
+    });
+    match made {
+        Some(true) => Ok(()),
+        Some(false) => Err(not_found(path)),
+        None => Err(io::Error::new(ErrorKind::DirectoryNotEmpty, "not empty")),
+    }
+}
+
+/// Not known: the page's files have no times.
+pub fn modified(_path: &Path) -> Option<i64> {
+    None
 }

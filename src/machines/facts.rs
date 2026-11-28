@@ -7,8 +7,8 @@
 //!
 //! Whose it is, by its file: a 7800's an .a78, a 2600's an .a26, or a zip of
 //! one; a .bin either, as its bytes say; a program the Commander X16's
-//! BASIC loads (a .PRG that loads at $0801), or a zip of one, an X16's; the
-//! rest, a NES's.
+//! BASIC loads (a .PRG that loads at $0801), or a zip of one, or a
+//! cartridge's .crt, an X16's; the rest, a NES's.
 
 use crate::machines::{atari2600, atari7800, nes, x16};
 use std::path::Path;
@@ -40,7 +40,7 @@ pub fn system_of(path: &Path, bytes: &[u8]) -> System {
     let name = path.to_string_lossy();
     let zipped = name.to_lowercase().ends_with(".zip");
     let program = name.to_lowercase().ends_with(".prg") && bytes.starts_with(&[0x01, 0x08]);
-    if program || zipped && x16::is_game_zip(bytes) {
+    if program || x16::is_cartridge(path) || zipped && x16::is_game_zip(bytes) {
         return System::X16;
     }
     let names = if zipped {

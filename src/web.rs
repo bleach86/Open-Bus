@@ -21,7 +21,7 @@ use crate::machines::nes::{self, Nes};
 use crate::machines::region::Region;
 use crate::machines::x16::{self, X16};
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use wasm_bindgen::prelude::*;
@@ -68,6 +68,15 @@ pub fn read_file(name: &str) -> Option<Vec<u8>> {
 #[wasm_bindgen]
 pub fn written_files() -> Vec<String> {
     let names = files::written().into_iter();
+    names
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The files deleted since this was last asked, for the page to delete.
+#[wasm_bindgen]
+pub fn removed_files() -> Vec<String> {
+    let names = files::removed().into_iter();
     names
         .map(|name| name.to_string_lossy().into_owned())
         .collect()
@@ -161,6 +170,8 @@ pub struct Emulator {
 
 /// The X16's RTC's RAM, as the page keeps it.
 const X16_NVRAM: &str = "x16-nvram.bin";
+/// Device 8 with no game, BASIC's: a folder of the page's.
+const X16_BASIC: &str = "x16 basic";
 
 fn model(name: &str) -> Result<Model, String> {
     match name {
@@ -278,31 +289,59 @@ impl Emulator {
         })
     }
 
-    /// The Commander X16, its ROM `rom`, with `game` (a zip, or a program)
-    /// on a card of its own, `card`, made if it isn't there yet; or with
-    /// none, "", to BASIC, `card` made blank. Its clock set to the time
-    /// where the page is, `local_seconds` after 1970 began; the RTC's RAM
-    /// kept in X16_NVRAM.
-    pub fn x16(rom: &str, game: &str, card: &str, local_seconds: f64) -> Result<Emulator, String> {
+    /// The Commander X16, its ROM `rom`, device 8 a folder of the page's
+    /// (`x16::host_fs`): with `game` (a zip, unpacked into a folder of its
+    /// name, or a program), the game's, its program run; with none, "", to
+    /// BASIC, or a cartridge, `game` a .crt, in its slot, its NVRAM kept in
+    /// its .srm, BASIC's, X16_BASIC. The card it was played from
+    /// before, `old_card`, if it's there, what's saved on it moved into the
+    /// folder. Its banked RAM `ram_kb`, 512 to 2048. Its clock set to the
+    /// time where the page is, `local_seconds` after 1970 began; the RTC's
+    /// RAM kept in X16_NVRAM.
+    pub fn x16(
+        rom: &str,
+        game: &str,
+        old_card: &str,
+        ram_kb: u32,
+        local_seconds: f64,
+    ) -> Result<Emulator, String> {
         clock::set_local(local_seconds as i64);
-        let card_path = Path::new(card);
-        if game.is_empty() {
-            x16::blank_card(card_path)?;
+        let game_path = Path::new(game);
+        let cartridge = x16::is_cartridge(game_path);
+        let played = if game.is_empty() || cartridge {
+            let root = PathBuf::from(X16_BASIC);
+            x16::game::move_card(Path::new(old_card), None, &root)?;
+            x16::game::Played {
+                start_in: root.clone(),
+                root,
+                program: None,
+            }
         } else {
-            x16::make_card(Path::new(game), card_path)?;
-        }
-        let mut cpu = x16::build(rom, Some(card))?;
+            let played = x16::game::played(game_path)?;
+            x16::game::move_card(Path::new(old_card), Some(game_path), &played.root)?;
+            played
+        };
+        let nvram = game_path.with_extension("srm");
+        let inserted = match cartridge {
+            true => Some((x16::cartridge(game_path)?, Some(nvram.as_path()))),
+            false => None,
+        };
+        let mut cpu = x16::build(rom, None, inserted)?;
+        cpu.memory.set_ram_kb(ram_kb)?;
+        cpu.memory
+            .share_folder(&played.root, &played.start_in, played.program);
         cpu.memory
             .keep_nvram(Path::new(X16_NVRAM), Path::new(X16_NVRAM));
         if !game.is_empty() {
-            cpu.memory.name = x16::game_name(Path::new(game));
+            cpu.memory.name = x16::game_name(game_path);
         }
         let page = Rc::new(RefCell::new(Shared::default()));
-        let host = Host::new(
-            cpu,
-            Box::new(Page(page.clone())),
-            save_state::path(card_path),
-        );
+        let state = if game.is_empty() {
+            Path::new(rom)
+        } else {
+            game_path
+        };
+        let host = Host::new(cpu, Box::new(Page(page.clone())), save_state::path(state));
         let (width, height) = x16::size();
         Ok(Emulator {
             running: Running::X16(Box::new(host)),

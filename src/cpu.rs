@@ -289,6 +289,9 @@ impl<B: Bus> CPU<B> {
     fn step(&mut self) {
         let i_before = self.status.interrupt_disable;
         self.memory.between_instructions(i_before);
+        if self.memory.traps(self.pc) && self.trap() {
+            return;
+        }
 
         let opcode = self.fetch_byte();
 
@@ -317,6 +320,30 @@ impl<B: Bus> CPU<B> {
         } else if self.irq_seen && !masked {
             self.interrupt(0xFFFE);
         }
+    }
+
+    /// The routine at PC done by the machine, if it does it (`Bus::trap`):
+    /// its registers as it leaves them, and returned from, as RTS returns,
+    /// in RTS's 6 cycles. Whether it did.
+    fn trap(&mut self) -> bool {
+        let mut registers = crate::cpu::bus::Registers {
+            pc: self.pc,
+            a: self.a,
+            x: self.x,
+            y: self.y,
+            carry: self.status.carry,
+            zero: self.status.zero,
+        };
+        if !self.memory.trap(&mut registers) {
+            return false;
+        }
+        (self.a, self.x, self.y) = (registers.a, registers.x, registers.y);
+        (self.status.carry, self.status.zero) = (registers.carry, registers.zero);
+        for _ in 0..4 {
+            self.advance_clock();
+        }
+        self.pc = self.pop_word().wrapping_add(1);
+        true
     }
 
     /// One instruction, already fetched: what execute_inner's loop does next.

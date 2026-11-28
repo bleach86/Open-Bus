@@ -300,8 +300,9 @@ fn library_settings(app: AppHandle) -> Result<Value, String> {
 /// The kinds of file the library has, a game's or a disk's: what's worth a
 /// watcher's noticing. Saves and states beside them change as games are
 /// played, and don't matter to it.
-const GAMES: [&str; 14] = [
-    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "dsk", "do", "po", "nib", "woz", "hdv", "2mg",
+const GAMES: [&str; 15] = [
+    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "crt", "dsk", "do", "po", "nib", "woz", "hdv",
+    "2mg",
 ];
 
 /// The folders added, watched for games coming and going, and the watcher.
@@ -1022,23 +1023,27 @@ fn command_line(app: &AppHandle, machine: &Value) -> Result<Vec<String>, String>
             .collect());
     }
     if text("kind")? == "x16" {
-        // Its ROM, as it's been sorted into the library; the game on a card
-        // of its own, with the saves, made the first time and kept, with
-        // what it saves. With no game, the X16 itself, to BASIC, with a card
-        // of its own, blank to start with.
+        // Its ROM, as it's been sorted into the library; device 8 the
+        // game's folder, where its files are, what it saves going in it: a
+        // folder's, as it is; a zip's unpacked into one in the X16's
+        // folder, with the saves. With no game, the X16 itself, to BASIC,
+        // and with a cartridge, device 8 BASIC's folder there.
         let rom = folder(app, "library")?.join("x16-rom.bin");
         let mut line = vec!["x16".to_string(), rom.to_string_lossy().into_owned()];
         if let Some(game) = machine["game"].as_str() {
             line.push(format!("--game={}", file(game)?));
         }
-        // Its card where the emulator keeps it, one from before moved there.
+        // Its RAM: the game's own, over the app's, if it's not 512K.
+        let chosen = library(app).settings(machine)?;
+        let memory = chosen["memory"].as_str().or(machine["memory"].as_str());
+        if let Some(kb) = memory.filter(|kb| ["1024", "1536", "2048"].contains(kb)) {
+            line.push(format!("--ram={kb}"));
+        }
+        // The card it was played from before, what's saved on it moved.
         let card = x16_card(app, machine)?;
-        line.push(format!("--sd={}", card.to_string_lossy()));
-        // The X16's files, on its card as FILES.
-        line.push(format!(
-            "--files={}",
-            x16_files_folder(app)?.to_string_lossy()
-        ));
+        if card.exists() {
+            line.push(format!("--old-card={}", card.to_string_lossy()));
+        }
         return Ok(line);
     }
     let library = folder(app, "library")?.to_string_lossy().into_owned();
@@ -1094,18 +1099,22 @@ fn saves_root(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// The extensions of games' files, left out of what's saved of them, as the
 /// emulator has them (`host::saves`).
-const GAME_EXTENSIONS: [&str; 16] = [
-    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "rom", "img", "dsk", "do", "po", "nib", "woz",
-    "hdv", "2mg",
+const GAME_EXTENSIONS: [&str; 17] = [
+    "nes", "fds", "a26", "a78", "bin", "zip", "prg", "crt", "rom", "img", "dsk", "do", "po", "nib",
+    "woz", "hdv", "2mg",
 ];
 
-/// The X16's card `machine`'s played from, as the emulator keeps it, with
-/// what's saved on it: its game's, by the game's name, its extension left
-/// out; or, with no game, the X16's own, for BASIC. One made before saves
-/// had a place of their own, in the app's `x16 cards`, moved there the
-/// first time it's wanted.
+/// The X16's card `machine` was played from before its game's folder was
+/// device 8, as the emulator kept it, with what's saved on it: its game's,
+/// by the game's name, its extension left out; or, with no game, or a
+/// cartridge, the X16's own, as BASIC had it. One made before saves had a
+/// place of their own, in the app's `x16 cards`, moved there the first time
+/// it's wanted.
 fn x16_card(app: &AppHandle, machine: &Value) -> Result<PathBuf, String> {
-    let (name, before) = match machine["game"].as_str() {
+    let program = machine["game"]
+        .as_str()
+        .filter(|game| !game.to_ascii_lowercase().ends_with(".crt"));
+    let (name, before) = match program {
         Some(game) => {
             let game = allowed(app, game)?;
             let named = game
@@ -1136,66 +1145,17 @@ fn x16_card(app: &AppHandle, machine: &Value) -> Result<PathBuf, String> {
     Ok(card)
 }
 
-/// The X16's files: one folder on this computer, on every X16 program's
-/// card as its FILES folder (the emulator's `--files`): as Settings has
-/// chosen it, else "Open Bus/X16 Files" in Documents (or, with none, the
-/// app's own folder). On Android, the device's own Documents, not the one
-/// Tauri means, in the app's folder in Android/data, which since Android 11
-/// no file manager or other app can reach.
-fn x16_files_folder(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Some(chosen) = library(app).app_setting("x16 files")? {
-        return Ok(PathBuf::from(chosen));
-    }
-    #[cfg(target_os = "android")]
-    let base = PathBuf::from(android::OWN_STORAGE).join("Documents");
-    #[cfg(not(target_os = "android"))]
-    let base = app
-        .path()
-        .document_dir()
-        .or_else(|_| app.path().app_data_dir())
-        .map_err(|e| e.to_string())?;
-    Ok(base.join("Open Bus").join("X16 Files"))
+/// The X16's folder, where saves are kept: each zip's game unpacked into a
+/// folder of its name there, and BASIC's, as the emulator has them.
+fn x16_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(saves_root(app)?.join("saves").join("x16"))
 }
 
-/// The saves' folder and the X16's files' kept apart, neither in the
-/// other: the X16's files are put on every X16 card, and every card's among
-/// the saves.
-fn apart(saves: &Path, x16_files: &Path) -> Result<(), String> {
-    if saves.starts_with(x16_files) || x16_files.starts_with(saves) {
-        return Err(format!(
-            "The saves and the X16's files need folders of their own: {} and {} are one in the other.",
-            saves.display(),
-            x16_files.display()
-        ));
-    }
-    Ok(())
-}
-
-/// The X16's files folder: `{ folder, chosen }`.
+/// The X16's folder opened in the system's file manager, made if it isn't
+/// there yet.
 #[tauri::command(async)]
-fn x16_files(app: AppHandle) -> Result<Value, String> {
-    Ok(json!({
-        "folder": x16_files_folder(&app)?.to_string_lossy(),
-        "chosen": library(&app).app_setting("x16 files")?.is_some(),
-    }))
-}
-
-/// The X16's files folder chosen (`None`, the default again): what's in
-/// the one before stays there. `{ folder, chosen }` after.
-#[tauri::command(async)]
-fn set_x16_files(app: AppHandle, path: Option<String>) -> Result<Value, String> {
-    if let Some(path) = &path {
-        apart(&saves_root(&app)?, Path::new(path))?;
-    }
-    library(&app).set_app_setting("x16 files", path.as_deref())?;
-    x16_files(app)
-}
-
-/// The X16's files folder opened in the system's file manager, made if it
-/// isn't there yet.
-#[tauri::command(async)]
-fn open_x16_files(app: AppHandle) -> Result<(), String> {
-    let folder = x16_files_folder(&app)?;
+fn open_x16_folder(app: AppHandle) -> Result<(), String> {
+    let folder = x16_folder(&app)?;
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let opener = if cfg!(target_os = "windows") {
         "explorer"
@@ -1356,20 +1316,27 @@ fn save_system(machine: &Value) -> Option<&'static str> {
 }
 
 /// The files of `machine`'s game its saves are named for: its ROM, its
-/// disks, or, the X16 with no game, its own card.
+/// disks, or, the X16 with no game, its own ROM's, and its card from
+/// before.
 fn game_files(app: &AppHandle, machine: &Value) -> Result<Vec<String>, String> {
     let file = |path: &str| Ok::<_, String>(allowed(app, path)?.to_string_lossy().into_owned());
     Ok(match machine["kind"].as_str().unwrap_or_default() {
         "nes" | "atari2600" | "atari7800" => {
             vec![file(machine["game"].as_str().ok_or("no game")?)?]
         }
-        // Its card moved from where it was kept before, as it's played, so
-        // it's found with the rest.
+        // Its card from before moved from where it was kept, so it's found
+        // with the rest till it's played.
         "x16" => {
             let card = x16_card(app, machine)?;
             match machine["game"].as_str() {
                 Some(game) => vec![file(game)?],
-                None => vec![card.to_string_lossy().into_owned()],
+                None => vec![
+                    folder(app, "library")?
+                        .join("x16-rom.bin")
+                        .to_string_lossy()
+                        .into_owned(),
+                    card.to_string_lossy().into_owned(),
+                ],
             }
         }
         "apple" => machine["disks"]
@@ -1481,7 +1448,6 @@ fn set_saves_folder(app: AppHandle, path: Option<String>) -> Result<Value, Strin
     let from = saves_root(&app)?;
     let default = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let to = path.map_or_else(|| default.clone(), PathBuf::from);
-    apart(&to, &x16_files_folder(&app)?)?;
     if to != from {
         let inside = |root: &Path, other: &Path| {
             ["saves", "states"]
@@ -2155,9 +2121,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             update_check,
             update_install,
-            x16_files,
-            set_x16_files,
-            open_x16_files,
+            open_x16_folder,
             all_files,
             known_files,
             file_bytes,

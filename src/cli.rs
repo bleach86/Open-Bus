@@ -160,21 +160,39 @@ pub(crate) enum Machine {
         /// Its rom.bin: roms/x16/'s, or its release folder's there, if it's
         /// not given.
         rom: Option<String>,
-        /// A game's zip, folder or program, played from a card of its own,
-        /// the SD card's or GAME.img where saves are kept (or beside it, if
-        /// one was made there before): made, if it isn't there, to start it
-        /// as the X16's turned on, and kept, with what the game saves.
+        /// A game's folder, zip or program: its folder device 8, as x16emu's
+        /// HostFS has it, its program loaded and run; what it saves goes in
+        /// it, beside its files. A zip's unpacked into a folder of its name
+        /// with the X16's saves (saves/x16/GAME), the first time, and played
+        /// from there.
         #[arg(long)]
         game: Option<String>,
-        /// Its SD card's image, written back as it's written, made blank if
-        /// it isn't there yet: roms/x16/sdcard.img, if it's not given and
-        /// it's there.
+        /// An SD card's image as device 8, in place of a folder, written
+        /// back as it's written, made blank if it isn't there yet; not with
+        /// a game.
         #[arg(long, value_name = "IMAGE")]
         sd: Option<String>,
-        /// A folder on this computer, the X16's files: on its card as its
-        /// FILES folder, and what's saved there back in it as it's stopped.
+        /// The folder that's device 8 with no game, BASIC's and a
+        /// cartridge's, as x16emu's -fsroot: BASIC's folder with the X16's
+        /// saves (saves/x16/BASIC), if it's not given.
         #[arg(long, value_name = "FOLDER")]
-        files: Option<String>,
+        fsroot: Option<String>,
+        /// A cartridge in its slot, as x16emu's -cart and -cartbin have
+        /// them: a .crt file, or an image of its banks from 32, all RAM.
+        /// What its NVRAM holds is kept as a game's save is. A game that's a
+        /// .crt is this, played with the SD card as it's given, the X16's
+        /// own.
+        #[arg(long, value_name = "FILE")]
+        cart: Option<String>,
+        /// A card Open Bus made for the game before it played games from
+        /// their folders (or for the X16 itself, with no game): what's saved
+        /// on it moved into its folder, and the card deleted.
+        #[arg(long, value_name = "IMAGE")]
+        old_card: Option<String>,
+        /// Its banked RAM, in K, as x16emu's -ram has it: a multiple of 8,
+        /// to 2048 (2M); 512, as it's sold, if it's not given.
+        #[arg(long, value_name = "KB", default_value_t = 512)]
+        ram: u32,
     },
     /// The screen that changes the controls, alone.
     ///
@@ -378,8 +396,18 @@ pub fn run(args: Vec<String>) {
             rom,
             game,
             sd,
-            files,
-        }) => x16(rom, game, sd, files, fullscreen),
+            fsroot,
+            cart,
+            old_card,
+            ram,
+        }) => {
+            let drive = X16Drive {
+                sd,
+                fsroot,
+                old_card,
+            };
+            x16(rom, game, drive, cart, ram, fullscreen)
+        }
         Some(Machine::Controls) => machines::nes::controls(),
         Some(Machine::Pads) => host::pads::report(),
         Some(Machine::Bound) => print!("{}", host::controls::Controls::load().text()),
@@ -473,54 +501,80 @@ fn saves_report(clear: Option<&str>, files: &[PathBuf]) {
     }
 }
 
-/// The X16: its ROM as it's given, else as it's found in roms/x16/; its SD
-/// card a game's own, made from it, or as it's given, or roms/x16/'s; the
-/// X16's files, a folder of the host's, on it as FILES (`shared_folder`).
+/// What the X16's device 8 is to be, as it's given: an SD card's image; the
+/// folder it is with no game; the card it was played from before.
+struct X16Drive {
+    sd: Option<String>,
+    fsroot: Option<String>,
+    old_card: Option<String>,
+}
+
+/// The X16: its ROM as it's given, else as it's found in roms/x16/; device
+/// 8 a folder of the host's (`host_fs`), as x16emu's HostFS has it: a
+/// game's, where its files are, its program run; or with none, the one
+/// given, or BASIC's, with the X16's saves; or, as it's given, an SD card's
+/// image in its place. A cartridge in its slot, if it's given, or if the game's
+/// one; a card Open Bus made for the game before, what's saved on it moved
+/// into its folder.
 fn x16(
     rom: Option<String>,
     game: Option<String>,
-    sd: Option<String>,
-    files: Option<String>,
+    drive: X16Drive,
+    cart: Option<String>,
+    ram: u32,
     fullscreen: bool,
 ) {
+    use machines::x16::{self, Drive, game::Played};
+    let X16Drive {
+        sd,
+        fsroot,
+        old_card,
+    } = drive;
     let rom = rom
-        .or_else(|| machines::x16::rom_file().map(|rom| rom.to_string_lossy().into_owned()))
+        .or_else(|| x16::rom_file().map(|rom| rom.to_string_lossy().into_owned()))
         .expect("cpu_emu x16 ROM: no rom.bin in roms/x16/");
-    let sd_card = match &game {
-        Some(game) => {
-            let card = sd.unwrap_or_else(|| {
-                let beside = PathBuf::from(format!("{}.img", game.trim_end_matches(['/', '\\'])));
-                let card = if beside.exists() {
-                    beside
-                } else {
-                    host::saves::place(&beside)
-                };
-                card.to_string_lossy().into_owned()
-            });
-            machines::x16::make_card(Path::new(game), Path::new(&card))
-                .unwrap_or_else(|e| panic!("{e}"));
-            Some(card)
-        }
-        None => match sd {
-            Some(card) => {
-                machines::x16::blank_card(Path::new(&card)).unwrap_or_else(|e| panic!("{e}"));
-                Some(card)
-            }
-            None => machines::x16::sd_card_file().map(|image| image.to_string_lossy().into_owned()),
-        },
-    };
-    // The X16's files, a folder of the host's: on its card as it starts,
-    // and what it saved there brought back as it stops.
-    let shared = sd_card
+    let cartridge_game = game
         .as_deref()
-        .zip(files.as_deref())
-        .and_then(|(card, files)| {
-            machines::x16::shared_folder::share_in(Path::new(card), Path::new(files))
-        });
-    machines::x16::run(&rom, sd_card.as_deref(), game.as_deref(), fullscreen);
-    if let Some(shared) = &shared {
-        machines::x16::shared_folder::share_out(shared);
-    }
+        .is_some_and(|game| x16::is_cartridge(Path::new(game)));
+    let cart = cart.or_else(|| game.clone().filter(|_| cartridge_game));
+    let played_game = game.as_deref().filter(|_| !cartridge_game);
+    let old_card = old_card.as_deref().map(Path::new);
+    let drive = match (sd, played_game) {
+        (Some(_), Some(_)) => {
+            panic!("cpu_emu x16: a game's played from its folder, not with --sd's card")
+        }
+        (Some(card), None) => {
+            x16::blank_card(Path::new(&card)).unwrap_or_else(|e| panic!("{e}"));
+            Drive::Card(card)
+        }
+        (None, Some(game)) => {
+            let played = x16::game::played(Path::new(game)).unwrap_or_else(|e| panic!("{e}"));
+            if let Some(card) = old_card {
+                x16::game::move_card(card, Some(Path::new(game)), &played.root)
+                    .unwrap_or_else(|e| eprintln!("{e}"));
+            }
+            Drive::Folder(played)
+        }
+        (None, None) => {
+            let root = fsroot.map_or_else(
+                || host::saves::machine(x16::BASIC_FOLDER, Path::new(".")),
+                PathBuf::from,
+            );
+            if !root.is_dir() {
+                std::fs::create_dir_all(&root)
+                    .unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+            }
+            if let Some(card) = old_card {
+                x16::game::move_card(card, None, &root).unwrap_or_else(|e| eprintln!("{e}"));
+            }
+            Drive::Folder(Played {
+                start_in: root.clone(),
+                root,
+                program: None,
+            })
+        }
+    };
+    x16::run(&rom, drive, played_game, cart.as_deref(), ram, fullscreen);
 }
 
 /// Android's way in: SDL's activity calls this, with the arguments it's

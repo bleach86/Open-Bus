@@ -19,7 +19,7 @@ mod tests {
     use crate::host::machine::{Input, Machine};
     use crate::host::zip::crc32;
     use crate::machines::x16::i2c::Asked;
-    use crate::machines::x16::{self, KEYD, NDX, X16, keyboard};
+    use crate::machines::x16::{self, ISO, KEYD, MODE, NDX, X16, keyboard};
     use std::path::Path;
 
     const VIA1_PB: u16 = 0x9F00;
@@ -46,7 +46,7 @@ mod tests {
             eprintln!("x16 test: no ROM; put a release's rom.bin in roms/x16/");
             return None;
         };
-        Some(x16::build(&rom.to_string_lossy(), None).unwrap())
+        Some(x16::build(&rom.to_string_lossy(), None, None).unwrap())
     }
 
     fn frames(cpu: &mut CPU<X16>, frames: usize) {
@@ -85,6 +85,42 @@ mod tests {
         assert_eq!(x16.read(0xC000), 0xFF, "past the ROM's: erased");
         x16.write(0x0001, 32);
         assert_eq!(x16.read(0xC000), 0xC0, "a cartridge's: none");
+    }
+
+    #[test]
+    fn its_ram_is_512k_to_2m_the_banks_past_it_nothing() {
+        let mut x16 = x16();
+        x16.write(0x0000, 255);
+        x16.write(0xA000, 0x55);
+        assert_eq!(x16.read(0xA000), 0xA0, "512K: bank 255 nothing");
+        x16.set_ram_kb(2048).unwrap();
+        x16.write(0xA000, 0x55);
+        assert_eq!(x16.read(0xA000), 0x55, "2M: bank 255 RAM");
+        assert!(x16.identity().ends_with(", 2048K RAM"));
+        x16.set_ram_kb(1536).unwrap();
+        x16.write(0x0000, 191);
+        x16.write(0xBFFF, 0x66);
+        assert_eq!(x16.read(0xBFFF), 0x66);
+        x16.write(0x0000, 192);
+        assert_eq!(x16.read(0xBFFF), 0xBF, "past 1.5M: nothing");
+        assert!(x16.set_ram_kb(2056).is_err() && x16.set_ram_kb(100).is_err());
+    }
+
+    #[test]
+    fn the_kernal_finds_all_its_ram_as_it_starts() {
+        let Some(rom) = booting().map(|_| x16::rom_file().unwrap()) else {
+            return;
+        };
+        for kb in [512, 1024, 1536, 2048] {
+            let mut cpu = x16::build(&rom.to_string_lossy(), None, None).unwrap();
+            cpu.memory.set_ram_kb(kb).unwrap();
+            frames(&mut cpu, 200);
+            let text = cpu.memory.screen_text().unwrap_or_default();
+            assert!(
+                text.contains(&format!("{kb}K HIGH RAM")),
+                "{kb}K, the screen:\n{text}"
+            );
+        }
     }
 
     #[test]
@@ -221,7 +257,10 @@ mod tests {
         let pasted = |text: &str| {
             let mut x16 = x16();
             x16.type_text(text);
-            x16.pasting.iter().copied().collect::<Vec<u8>>()
+            x16.pasting
+                .iter()
+                .filter_map(|&(petscii, _)| petscii)
+                .collect::<Vec<u8>>()
         };
         assert_eq!(
             pasted("LOAD\"A\"\r\n"),
@@ -243,6 +282,29 @@ mod tests {
         x16.banked[NDX] = 8;
         x16.between_instructions(false);
         assert_eq!(&x16.banked[KEYD + 8..KEYD + 10], b"56", "as it has room");
+    }
+
+    #[test]
+    fn pasted_text_is_iso_8859_15_as_written_while_the_kernal_is_in_iso_mode() {
+        let mut x16 = x16();
+        x16.ram[MODE] |= ISO;
+        x16.type_text("ls | wc €\n");
+        x16.between_instructions(false);
+        assert_eq!(x16.banked[NDX], 10);
+        assert_eq!(
+            &x16.banked[KEYD..KEYD + 10],
+            b"ls | wc \xA4\r",
+            "its case kept"
+        );
+        x16.banked[NDX] = 0;
+        x16.ram[MODE] &= !ISO;
+        x16.type_text("ls\n");
+        x16.between_instructions(false);
+        assert_eq!(
+            &x16.banked[KEYD..KEYD + 3],
+            b"LS\r",
+            "PETSCII again, out of it"
+        );
     }
 
     #[test]
@@ -344,7 +406,7 @@ mod tests {
             eprintln!("x16 test: no SD card made; tools/make-x16-sd needs mtools");
             return;
         }
-        let mut cpu = x16::build(&rom.to_string_lossy(), image.to_str()).unwrap();
+        let mut cpu = x16::build(&rom.to_string_lossy(), image.to_str(), None).unwrap();
         frames(&mut cpu, 300);
         cpu.memory.type_text("10 print 6*7\nsave\"answer\"\n");
         frames(&mut cpu, 200);
@@ -367,7 +429,7 @@ mod tests {
         let mut image = x16::card::card(&files, clock::now()).unwrap();
         x16::card::stamp(&mut image, 1234);
         std::fs::write(&card, image).unwrap();
-        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str()).unwrap();
+        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 300);
         cpu.memory
             .type_text("dos\"md:saves\"\n10 print 6*7\nsave\"answer\"\nsave\"//saves/:deeper\"\n");
@@ -531,7 +593,7 @@ mod tests {
         let card = folder.with_extension("img");
         let _ = std::fs::remove_file(&card);
         x16::make_card(&folder, &card).unwrap();
-        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str()).unwrap();
+        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 400);
         let text = cpu.memory.screen_text().unwrap_or_default();
         assert!(text.contains("CARD OK\n\nREADY."), "the screen:\n{text}");
@@ -616,7 +678,7 @@ mod tests {
         let card = std::env::temp_dir().join(format!("cpu_emu_{}_x16_fx.img", std::process::id()));
         let files = [("FXTEST.PRG".to_string(), program)];
         std::fs::write(&card, x16::card::card(&files, clock::now()).unwrap()).unwrap();
-        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str()).unwrap();
+        let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 300);
         cpu.memory.type_text("load\"fxtest.prg\"\nrun\n");
         let done = |cpu: &mut CPU<X16>| {

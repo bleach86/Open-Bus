@@ -119,9 +119,12 @@ All file access goes through `host/files.rs`. The web build swaps in
 `files_web.rs`, which has the same functions over files held in memory, so a
 machine never knows the difference.
 
-`host/saves.rs` decides where battery RAM, save states, resume files, X16
-game cards and the X16's clock RAM go. They never go beside the games, so the
-user's game folders stay as they are. They go under a root folder, laid out
+`host/saves.rs` decides where battery RAM, save states, resume files and the
+X16's clock RAM go. They never go beside the games, so the user's game
+folders stay as they are. The X16's drive is the exception: device 8 is a
+folder (`machines/x16/host_fs.rs`, x16emu's HostFS), the game's own, so what
+an X16 program writes goes next to its files (`machines/x16/game.rs`); a zip
+is unpacked into `saves/x16/<game>/`, never into the library. They go under a root folder, laid out
 the way a MiSTer does it: `saves/<system>/<game>.srm` for what a game saves,
 `states/<system>/<game>.state` and `.resume` for states. The root is whatever
 `--saves FOLDER` names, which the desktop and Android apps always pass (the
