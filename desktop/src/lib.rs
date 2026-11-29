@@ -1039,6 +1039,11 @@ fn command_line(app: &AppHandle, machine: &Value) -> Result<Vec<String>, String>
         if let Some(kb) = memory.filter(|kb| ["1024", "1536", "2048"].contains(kb)) {
             line.push(format!("--ram={kb}"));
         }
+        // Its CPU: the game's own, over the app's, if it's not the 65C02.
+        let cpu = chosen["cpu"].as_str().or(machine["cpu"].as_str());
+        if cpu == Some("65c816") {
+            line.push("--cpu=65c816".to_string());
+        }
         // The card it was played from before, what's saved on it moved.
         let card = x16_card(app, machine)?;
         if card.exists() {

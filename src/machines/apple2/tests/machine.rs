@@ -6,8 +6,11 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::FULL_SPEED;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
     use crate::host::display::Joystick;
     use crate::host::machine::{Input, Machine};
     use crate::machines::apple2::disk2::Disk2;
@@ -275,21 +278,20 @@ mod tests {
             eprintln!("apple2 test: no program; run make -C roms");
             return;
         };
-        let mut cpu = CPU::with_bus(Apple2::new(rom));
-        cpu.clock_hz = CLOCK_HZ;
+        let mut cpu = Mos6502::with_bus(Apple2::new(rom), Variant::Nmos6502, CLOCK_HZ);
         cpu.reset();
         cpu.execute(2_000); // HELLO, then waiting for a key
-        assert_eq!(&cpu.memory.text()[0][..5], "HELLO");
-        assert!(!cpu.memory.graphics, "graphics before the key");
+        assert_eq!(&cpu.memory().text()[0][..5], "HELLO");
+        assert!(!cpu.memory_mut().graphics, "graphics before the key");
 
-        cpu.memory.press(b'X');
+        cpu.memory_mut().press(b'X');
         cpu.execute(2_000);
-        let text = cpu.memory.text();
+        let text = cpu.memory_mut().text();
         assert_eq!(&text[1][..1], "X", "the key on row 1");
         assert_eq!(&text[8][..1], "*", "row 8 marked");
-        assert_eq!(cpu.memory.keyboard & 0x80, 0, "the key not taken");
-        assert!(cpu.memory.graphics, "graphics not switched on");
-        assert_eq!(cpu.memory.frames, 0, "a frame: 4,000 cycles are less");
+        assert_eq!(cpu.memory_mut().keyboard & 0x80, 0, "the key not taken");
+        assert!(cpu.memory_mut().graphics, "graphics not switched on");
+        assert_eq!(cpu.memory_mut().frames, 0, "a frame: 4,000 cycles are less");
     }
 
     #[test]
@@ -320,36 +322,35 @@ mod tests {
         let mut apple = Apple2::new(rom);
         apple.language_card = Some(LanguageCard::new());
         apple.disk2 = Some(Disk2::new(vec![0; 256], &[0; 256]).unwrap());
-        let mut cpu = CPU::with_bus(apple);
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
         cpu.reset();
         cpu.execute(2_000); // HELLO, then waiting for a key
-        cpu.memory.read(0xC08A); // the card: bank 1, write protected
-        cpu.memory.read(0xC0E9); // the drive's motor on
-        cpu.memory.write(0x0400, 0xA0); // HELLO's H rubbed out
+        cpu.memory_mut().read(0xC08A); // the card: bank 1, write protected
+        cpu.memory_mut().read(0xC0E9); // the drive's motor on
+        cpu.memory_mut().write(0x0400, 0xA0); // HELLO's H rubbed out
 
         // Held: nothing runs.
-        cpu.memory.reset_button(true);
+        cpu.memory_mut().reset_button(true);
         cpu.execute(CYCLES_PER_FRAME);
-        let pc = cpu.pc;
+        let pc = cpu.pc();
         cpu.execute(CYCLES_PER_FRAME);
-        assert_eq!(cpu.pc, pc, "the CPU ran, held");
-        let card = cpu.memory.language_card.as_ref().unwrap();
+        assert_eq!(cpu.pc(), pc, "the CPU ran, held");
+        let card = cpu.memory_mut().language_card.as_ref().unwrap();
         assert!(
             !card.read_ram && card.write_enabled && card.bank2,
             "the language card not reset"
         );
-        let drive = cpu.memory.disk2.as_ref().unwrap();
+        let drive = cpu.memory_mut().disk2.as_ref().unwrap();
         assert!(
             !drive.motor && drive.spinning(),
             "the motor not switched off, or not running on"
         );
-        assert_eq!(&cpu.memory.text()[0][..5], " ELLO");
+        assert_eq!(&cpu.memory().text()[0][..5], " ELLO");
 
         // Let go: from the reset vector, HELLO again.
-        cpu.memory.reset_button(false);
+        cpu.memory_mut().reset_button(false);
         cpu.execute(CYCLES_PER_FRAME + 2_000);
-        assert_eq!(&cpu.memory.text()[0][..5], "HELLO", "not started over");
+        assert_eq!(&cpu.memory().text()[0][..5], "HELLO", "not started over");
     }
 
     /// Line `y` of the picture, drawn from `ram` by `switches`.

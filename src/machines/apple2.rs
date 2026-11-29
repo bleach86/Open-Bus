@@ -44,8 +44,9 @@ mod tests {
     mod serial_card;
 }
 
+use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
-use crate::cpu::{CPU, Variant};
+use crate::cpu::mos6502::{Mos6502, Variant};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::host::display::Display;
 use crate::host::display::{Joystick, Key};
@@ -1046,7 +1047,7 @@ pub enum Model {
 /// within it, reset; a notice of the disk put in, if there was one; where
 /// its save state is kept.
 pub struct Built {
-    pub cpu: CPU<Apple2>,
+    pub cpu: Mos6502<Apple2>,
     pub notice: Option<String>,
     pub state: PathBuf,
 }
@@ -1189,9 +1190,7 @@ pub fn build(
         notice = apple.change_disk(0);
     }
 
-    let mut cpu = CPU::with_bus(apple);
-    cpu.clock_hz = CLOCK_HZ;
-    cpu.variant = variant.unwrap_or(own_variant);
+    let mut cpu = Mos6502::with_bus(apple, variant.unwrap_or(own_variant), CLOCK_HZ);
     cpu.reset();
     Ok(Built { cpu, notice, state })
 }
@@ -1203,7 +1202,7 @@ pub fn run(model: Model, built: Built, text: bool, fullscreen: bool) {
     let display: Box<dyn Display> = if text {
         Box::new(Terminal::new())
     } else {
-        let title = built.cpu.memory.title();
+        let title = built.cpu.memory().title();
         let (width, height) = (video::PICTURE_WIDTH, video::HEIGHT);
         Box::new(Window::new(&title, width, height, model.size(), fullscreen))
     };

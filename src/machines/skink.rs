@@ -41,8 +41,9 @@ mod tests {
 
 use crate::chips::acia6551::Acia6551;
 use crate::chips::via6522::Via6522;
+use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
-use crate::cpu::{CPU, Variant};
+use crate::cpu::mos6502::{Mos6502, Variant};
 use crate::host::display::Key;
 use crate::host::font;
 use crate::host::machine::{Input, Machine, Picture};
@@ -459,7 +460,7 @@ impl Disk {
 
 /// Skink with the boot image at `image`, and the disk at `disk` if
 /// there's one, turned on.
-pub fn build(image: &str, disk: Option<&str>) -> Result<CPU<Skink>, String> {
+pub fn build(image: &str, disk: Option<&str>) -> Result<Mos6502<Skink>, String> {
     let path = Path::new(image);
     let bytes = crate::host::files::read(path).map_err(|e| format!("{image}: {e}"))?;
     let mut skink = Skink::new(&bytes).map_err(|e| format!("{image}: {e}"))?;
@@ -471,9 +472,7 @@ pub fn build(image: &str, disk: Option<&str>) -> Result<CPU<Skink>, String> {
     skink.name = path
         .file_stem()
         .map_or(String::new(), |name| name.to_string_lossy().into_owned());
-    let mut cpu = CPU::with_bus(skink);
-    cpu.variant = Variant::Nmos6502;
-    cpu.clock_hz = CLOCK_HZ;
+    let mut cpu = Mos6502::with_bus(skink, Variant::Nmos6502, CLOCK_HZ);
     cpu.reset();
     Ok(cpu)
 }
@@ -488,7 +487,7 @@ pub fn size() -> (u32, u32) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(image: &str, disk: Option<&str>, fullscreen: bool) {
     let cpu = build(image, disk).unwrap_or_else(|e| panic!("{e}"));
-    let title = cpu.memory.title();
+    let title = cpu.memory().title();
     let window = Window::new(&title, WIDTH, HEIGHT, size(), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(image))).run();
 }

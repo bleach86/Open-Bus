@@ -97,8 +97,9 @@ mod tests {
     mod zapper;
 }
 
+use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
-use crate::cpu::{CPU, Variant};
+use crate::cpu::mos6502::{Mos6502, Variant};
 use crate::host::display::{Gamepad, SAMPLE_RATE};
 use crate::host::files;
 use crate::host::machine::{Input, Machine, Picture};
@@ -863,7 +864,7 @@ pub struct Chosen {
 /// or lines hidden at each edge of its picture; its region, its console and
 /// its second port as `chosen`, or as the game's header, the database or
 /// its name says.
-pub fn build(rom: &str, overscan: usize, chosen: Chosen) -> Result<CPU<Nes>, String> {
+pub fn build(rom: &str, overscan: usize, chosen: Chosen) -> Result<Mos6502<Nes>, String> {
     let path = Path::new(rom);
     let image = image(path).map_err(|e| format!("{rom}: {e}"))?;
     let mut cartridge = cartridge(&image, path).map_err(|e| format!("{rom}: {e}"))?;
@@ -899,9 +900,7 @@ pub fn build(rom: &str, overscan: usize, chosen: Chosen) -> Result<CPU<Nes>, Str
         .file_stem()
         .map_or(String::new(), |name| name.to_string_lossy().into_owned());
     nes.overscan = overscan;
-    let mut cpu = CPU::with_bus(nes);
-    cpu.variant = Variant::Ricoh2A03;
-    cpu.clock_hz = region.clock_hz();
+    let mut cpu = Mos6502::with_bus(nes, Variant::Ricoh2A03, region.clock_hz());
     cpu.reset();
     Ok(cpu)
 }
@@ -913,9 +912,12 @@ pub fn controls() {
     let mut image = b"NES\x1A\x01\x01".to_vec();
     image.resize(HEADER_AND_BLANK, 0);
     let cartridge = Cartridge::new(&image).unwrap_or_else(|e| panic!("{e}"));
-    let mut cpu = CPU::with_bus(Nes::of(cartridge, Region::Ntsc));
-    cpu.variant = Variant::Ricoh2A03;
-    cpu.memory.overscan = 0;
+    let mut cpu = Mos6502::with_bus(
+        Nes::of(cartridge, Region::Ntsc),
+        Variant::Ricoh2A03,
+        crate::cpu::DEFAULT_CLOCK_HZ,
+    );
+    cpu.memory_mut().overscan = 0;
     let (width, height) = seen(0);
     let window = Window::new(
         "Open Bus: controls",
@@ -953,13 +955,13 @@ pub fn run(
     ram: crate::host::machine::PowerOnRam,
 ) {
     let mut cpu = build(rom, overscan, chosen).unwrap_or_else(|e| panic!("{e}"));
-    ram.fill(&mut cpu.memory.ram);
+    ram.fill(&mut cpu.memory_mut().ram);
     if fast {
-        cpu.memory.performance();
+        cpu.memory_mut().performance();
     }
-    let region = cpu.memory.region;
+    let region = cpu.memory().region;
     let (width, height) = seen(overscan);
-    let title = cpu.memory.title();
+    let title = cpu.memory().title();
     let window = Window::new(&title, width, height, size(overscan, region), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(rom))).run();
 }

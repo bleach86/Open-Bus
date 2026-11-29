@@ -2,7 +2,9 @@
 //! a frame at a time, its picture and sound taken after each, and what's
 //! pressed told to it. All the rest is `web/`, the page's own.
 
-use crate::cpu::Variant;
+use crate::cpu::mos6502::{Mos6502, Variant};
+use crate::cpu::w65c816::W65C816;
+use crate::cpu::{Chip, Cpu};
 use crate::host::clock;
 use crate::host::display::{COPY_KEY, Gamepad, Joystick, Key, PASTE_KEY, Pointer, Scancode};
 use crate::host::files;
@@ -141,11 +143,12 @@ impl RomSorter {
 /// Each machine's host, boxed: they're far apart in size, and only one's
 /// ever running.
 enum Running {
-    Apple(Box<Host<Apple2>>),
-    Nes(Box<Host<Nes>>),
-    Atari2600(Box<Host<Atari2600>>),
-    Atari7800(Box<Host<Atari7800>>),
-    X16(Box<Host<X16>>),
+    Apple(Box<Host<Mos6502<Apple2>>>),
+    Nes(Box<Host<Mos6502<Nes>>>),
+    Atari2600(Box<Host<Mos6502<Atari2600>>>),
+    Atari7800(Box<Host<Mos6502<Atari7800>>>),
+    X16(Box<Host<Mos6502<X16>>>),
+    X16W65C816(Box<Host<W65C816<X16>>>),
 }
 
 /// Each running machine's host, `host`, as it's asked of: `$then`.
@@ -157,6 +160,7 @@ macro_rules! each {
             Running::Atari2600($host) => $then,
             Running::Atari7800($host) => $then,
             Running::X16($host) => $then,
+            Running::X16W65C816($host) => $then,
         }
     };
 }
@@ -214,9 +218,9 @@ impl Emulator {
         if !ram.is_empty() {
             PowerOnRam::parse(ram)
                 .ok_or(format!("{ram}: not ones, zeros or random"))?
-                .fill(&mut cpu.memory.ram);
+                .fill(&mut cpu.memory_mut().ram);
         }
-        let region = cpu.memory.region;
+        let region = cpu.memory().region;
         let page = Rc::new(RefCell::new(Shared::default()));
         let state = save_state::path(Path::new(rom));
         let host = Host::new(cpu, Box::new(Page(page.clone())), state);
@@ -235,7 +239,7 @@ impl Emulator {
             _ => Some(Region::parse(region).ok_or(format!("{region}: not a region"))?),
         };
         let cpu = atari2600::build(rom, region)?;
-        let layout = cpu.memory.layout;
+        let layout = cpu.memory().layout;
         let page = Rc::new(RefCell::new(Shared::default()));
         let state = save_state::path(Path::new(rom));
         let host = Host::new(cpu, Box::new(Page(page.clone())), state);
@@ -254,7 +258,7 @@ impl Emulator {
             _ => Some(Region::parse(region).ok_or(format!("{region}: not a region"))?),
         };
         let cpu = atari7800::build(rom, region)?;
-        let region = cpu.memory.region;
+        let region = cpu.memory().region;
         let page = Rc::new(RefCell::new(Shared::default()));
         let state = save_state::path(Path::new(rom));
         let host = Host::new(cpu, Box::new(Page(page.clone())), state);
@@ -295,7 +299,8 @@ impl Emulator {
     /// BASIC, or a cartridge, `game` a .crt, in its slot, its NVRAM kept in
     /// its .srm, BASIC's, X16_BASIC. The card it was played from
     /// before, `old_card`, if it's there, what's saved on it moved into the
-    /// folder. Its banked RAM `ram_kb`, 512 to 2048. Its clock set to the
+    /// folder. Its banked RAM `ram_kb`, 512 to 2048; its CPU `cpu`, "w65c02"
+    /// or "65c816" (`x16::CHIPS`). Its clock set to the
     /// time where the page is, `local_seconds` after 1970 began; the RTC's
     /// RAM kept in X16_NVRAM.
     pub fn x16(
@@ -303,8 +308,13 @@ impl Emulator {
         game: &str,
         old_card: &str,
         ram_kb: u32,
+        cpu: &str,
         local_seconds: f64,
     ) -> Result<Emulator, String> {
+        let chosen = Some(cpu)
+            .filter(|cpu| x16::CHIPS.contains(cpu))
+            .and_then(Chip::parse)
+            .ok_or(format!("no CPU {cpu}"))?;
         clock::set_local(local_seconds as i64);
         let game_path = Path::new(game);
         let cartridge = x16::is_cartridge(game_path);
@@ -326,14 +336,12 @@ impl Emulator {
             true => Some((x16::cartridge(game_path)?, Some(nvram.as_path()))),
             false => None,
         };
-        let mut cpu = x16::build(rom, None, inserted)?;
-        cpu.memory.set_ram_kb(ram_kb)?;
-        cpu.memory
-            .share_folder(&played.root, &played.start_in, played.program);
-        cpu.memory
-            .keep_nvram(Path::new(X16_NVRAM), Path::new(X16_NVRAM));
+        let mut x16 = x16::board(rom, None, inserted)?;
+        x16.set_ram_kb(ram_kb)?;
+        x16.share_folder(&played.root, &played.start_in, played.program);
+        x16.keep_nvram(Path::new(X16_NVRAM), Path::new(X16_NVRAM));
         if !game.is_empty() {
-            cpu.memory.name = x16::game_name(game_path);
+            x16.name = x16::game_name(game_path);
         }
         let page = Rc::new(RefCell::new(Shared::default()));
         let state = if game.is_empty() {
@@ -341,10 +349,23 @@ impl Emulator {
         } else {
             game_path
         };
-        let host = Host::new(cpu, Box::new(Page(page.clone())), save_state::path(state));
+        let display = || Box::new(Page(page.clone()));
+        let state = save_state::path(state);
+        let running = match chosen {
+            Chip::Mos6502(variant) => Running::X16(Box::new(Host::new(
+                x16::fitted::<Mos6502<X16>>(x16, variant),
+                display(),
+                state,
+            ))),
+            Chip::W65C816(variant) => Running::X16W65C816(Box::new(Host::new(
+                x16::fitted::<W65C816<X16>>(x16, variant),
+                display(),
+                state,
+            ))),
+        };
         let (width, height) = x16::size();
         Ok(Emulator {
-            running: Running::X16(Box::new(host)),
+            running,
             page,
             size: (width, height),
         })
@@ -360,10 +381,12 @@ impl Emulator {
     pub fn hz(&self) -> f64 {
         match &self.running {
             Running::Apple(_) => apple2::CLOCK_HZ as f64 / apple2::CYCLES_PER_FRAME as f64,
-            Running::Nes(host) => host.cpu.memory.region.frames_per_second(),
-            Running::Atari2600(host) => atari2600::frames_per_second(&host.cpu.memory),
-            Running::Atari7800(host) => atari7800::frames_per_second(&host.cpu.memory),
-            Running::X16(_) => x16::CLOCK_HZ as f64 / x16::FRAME_CYCLES as f64,
+            Running::Nes(host) => host.cpu.memory().region.frames_per_second(),
+            Running::Atari2600(host) => atari2600::frames_per_second(host.cpu.memory()),
+            Running::Atari7800(host) => atari7800::frames_per_second(host.cpu.memory()),
+            Running::X16(_) | Running::X16W65C816(_) => {
+                x16::CLOCK_HZ as f64 / x16::FRAME_CYCLES as f64
+            }
         }
     }
 
@@ -410,32 +433,32 @@ impl Emulator {
 
     /// Whether it's a Disk System, with a disk to change.
     pub fn disk_system(&self) -> bool {
-        matches!(&self.running, Running::Nes(host) if host.cpu.memory.cartridge.disk_crc().is_some())
+        matches!(&self.running, Running::Nes(host) if host.cpu.memory().cartridge.disk_crc().is_some())
     }
 
     /// How many keypads a 2600's game has, for their keys to be told of.
     pub fn keypads(&self) -> usize {
         match &self.running {
-            Running::Atari2600(host) => host.cpu.memory.keypads(),
+            Running::Atari2600(host) => host.cpu.memory().keypads(),
             _ => 0,
         }
     }
 
     /// Whether it's aimed at, as a light gun is, the pointer its.
     pub fn aimed_at(&self) -> bool {
-        each!(&self.running, host => host.cpu.memory.aimed_at())
+        each!(&self.running, host => host.cpu.memory().aimed_at())
     }
 
     /// Whether it has a mouse: the pointer its as it's locked, its moves
     /// told however far they go.
     pub fn has_mouse(&self) -> bool {
-        each!(&self.running, host => host.cpu.memory.has_mouse())
+        each!(&self.running, host => host.cpu.memory().has_mouse())
     }
 
     /// Whether it takes the keyboard's keys themselves (`key_change`), not
     /// the characters they type.
     pub fn raw_keys(&self) -> bool {
-        each!(&self.running, host => host.cpu.memory.raw_keys())
+        each!(&self.running, host => host.cpu.memory().raw_keys())
     }
 
     /// The key at `usage`, its USB HID usage, pressed (`down`, again as it

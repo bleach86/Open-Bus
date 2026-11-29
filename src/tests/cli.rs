@@ -2,7 +2,8 @@
 //! launcher give it, and what it won't take.
 
 use crate::cli::{Cli, Machine};
-use crate::cpu::Variant;
+use crate::cpu::mos6502::Variant;
+use crate::cpu::{Chip, w65c816};
 use crate::host::machine::PowerOnRam;
 use crate::machines::apple2::video::Monitor;
 use crate::machines::region::Region;
@@ -142,11 +143,13 @@ fn an_x16_game_from_its_folder_its_old_card_moved() {
         cart,
         old_card,
         ram,
+        cpu,
     }) = cli.machine
     else {
         panic!("not the X16: {cli:?}");
     };
     assert_eq!(ram, 512, "as it's sold");
+    assert_eq!(cpu, Chip::Mos6502(Variant::Wdc65C02), "as it's sold");
     assert_eq!(rom.as_deref(), Some("/library/x16-rom.bin"));
     assert_eq!(game.as_deref(), Some("/games/Contra.zip"));
     assert_eq!(old_card.as_deref(), Some("/saves/x16/Contra.img"));
@@ -156,6 +159,11 @@ fn an_x16_game_from_its_folder_its_old_card_moved() {
         panic!("not the X16: {cli:?}");
     };
     assert_eq!((fsroot.as_deref(), ram), (Some("/home/me/x16"), 2048));
+    let cli = parse(&["x16", "--cpu=65c816"]);
+    let Some(Machine::X16 { cpu, .. }) = cli.machine else {
+        panic!("not the X16: {cli:?}");
+    };
+    assert_eq!(cpu, Chip::W65C816(w65c816::Variant::W65C816S));
 }
 
 #[test]

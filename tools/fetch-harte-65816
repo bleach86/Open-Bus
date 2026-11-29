@@ -1,0 +1,48 @@
+#!/bin/sh
+# Fetch Tom Harte's 65C816 tests (SingleStepTests/65816, MIT, not part of
+# this repository) into target/harte/65816/, where
+# `cargo test --release harte_65816 -- --ignored` runs them against the
+# 65C816. Each
+# opcode has two files, one in emulation mode (XX.e) and one in native
+# mode (XX.n), each 10,000 cases (MVN and MVP 200). Each JSON becomes a
+# line a case, so the test reads it without a JSON parser:
+#
+#   pc s a x y p dbr d pbr e | addr value ... | (the same, after) | ... |
+#   addr value signals ...
+#
+# the state before, its memory, the state after, its memory, and each
+# cycle: its address, its value (- where the tests' machine put nothing on
+# the bus: a read with none of VDA, VPA or VPB), and the CPU's outputs as
+# the tests have them, eight letters or dashes: VDA d, VPA p, VPB v, RWB r
+# or w, E e, M m, X x, MLB l.
+set -e
+cd "$(dirname "$0")/.."
+mkdir -p target/harte/65816
+cd target/harte/65816
+base=https://raw.githubusercontent.com/SingleStepTests/65816/main/v1
+for op in $(seq 0 255 | xargs printf '%02x '); do
+    for mode in e n; do
+        name=$op.$mode
+        [ -f $name.txt ] && continue
+        curl -sSfL -o $name.json "$base/$name.json"
+        python3 -I - $name.json $name.txt.part <<'PY'
+import json, sys
+with open(sys.argv[2], 'w') as out:
+    for case in json.load(open(sys.argv[1])):
+        def regs(s):
+            return ' '.join(str(s[r]) for r in
+                            ('pc', 's', 'a', 'x', 'y', 'p', 'dbr', 'd', 'pbr', 'e'))
+        def ram(s):
+            return ' '.join(f'{a} {v}' for a, v in s['ram'])
+        def cycle(c):
+            value = '-' if c[1] is None else c[1]
+            return f'{c[0]} {value} {c[2]}'
+        i, f = case['initial'], case['final']
+        cycles = ' '.join(cycle(c) for c in case['cycles'])
+        out.write(f'{regs(i)} | {ram(i)} | {regs(f)} | {ram(f)} | {cycles}\n')
+PY
+        mv $name.txt.part $name.txt
+        rm $name.json
+    done
+done
+echo "target/harte/65816: ready; cargo test --release harte_65816 -- --ignored"

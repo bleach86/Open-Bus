@@ -8,7 +8,8 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::mos6502::Mos6502;
     use crate::host::machine::{Input, Machine};
     use crate::machines::x16::host_fs::{Done, HostFs, Memory};
     use crate::machines::x16::{self, X16};
@@ -24,25 +25,25 @@ mod tests {
     }
 
     /// The X16 with its ROM, device 8 the folder `root`, if there's a ROM.
-    fn booting(root: &Path, program: Option<PathBuf>) -> Option<CPU<X16>> {
+    fn booting(root: &Path, program: Option<PathBuf>) -> Option<Mos6502<X16>> {
         let Some(rom) = x16::rom_file() else {
             eprintln!("x16 test: no ROM; put a release's rom.bin in roms/x16/");
             return None;
         };
         let mut cpu = x16::build(&rom.to_string_lossy(), None, None).unwrap();
-        cpu.memory.share_folder(root, root, program);
+        cpu.memory_mut().share_folder(root, root, program);
         Some(cpu)
     }
 
-    fn frames(cpu: &mut CPU<X16>, frames: usize) {
+    fn frames(cpu: &mut Mos6502<X16>, frames: usize) {
         for _ in 0..frames {
-            cpu.memory.input(Input::default());
+            cpu.memory_mut().input(Input::default());
             cpu.run_frame();
         }
     }
 
-    fn screen(cpu: &CPU<X16>) -> String {
-        cpu.memory.screen_text().unwrap_or_default()
+    fn screen(cpu: &Mos6502<X16>) -> String {
+        cpu.memory().screen_text().unwrap_or_default()
     }
 
     #[test]
@@ -52,15 +53,15 @@ mod tests {
             return;
         };
         frames(&mut cpu, 200);
-        cpu.memory.type_text("10 print 6*7\nsave\"answer\"\n");
+        cpu.memory_mut().type_text("10 print 6*7\nsave\"answer\"\n");
         frames(&mut cpu, 60);
         let saved = std::fs::read(root.join("ANSWER")).unwrap();
         assert_eq!(&saved[..2], &[0x01, 0x08], "a program, at $0801");
-        cpu.memory.type_text("new\nload\"answer\"\nrun\n");
+        cpu.memory_mut().type_text("new\nload\"answer\"\nrun\n");
         frames(&mut cpu, 60);
         let text = screen(&cpu);
         assert!(text.ends_with("RUN\n 42\n\nREADY."), "the screen:\n{text}");
-        cpu.memory.type_text("save\"answer\"\n");
+        cpu.memory_mut().type_text("save\"answer\"\n");
         frames(&mut cpu, 60);
         let text = screen(&cpu);
         assert!(text.contains("FILE EXISTS"), "the screen:\n{text}");
@@ -77,7 +78,7 @@ mod tests {
             return;
         };
         frames(&mut cpu, 200);
-        cpu.memory.type_text("dos\"$\"\n");
+        cpu.memory_mut().type_text("dos\"$\"\n");
         frames(&mut cpu, 60);
         let text = screen(&cpu);
         assert!(
@@ -92,7 +93,7 @@ mod tests {
             text.contains("0    \"LEVELS\"           DIR"),
             "the screen:\n{text}"
         );
-        cpu.memory
+        cpu.memory_mut()
             .type_text("dos\"cd:levels\"\ndos\"md:saves\"\ndos\"$\"\n");
         frames(&mut cpu, 90);
         let text = screen(&cpu);
@@ -118,9 +119,9 @@ mod tests {
             text.contains("RUN\nHI FROM THE FOLDER"),
             "the screen:\n{text}"
         );
-        cpu.memory.reset_button(true);
+        cpu.memory_mut().reset_button(true);
         frames(&mut cpu, 2);
-        cpu.memory.reset_button(false);
+        cpu.memory_mut().reset_button(false);
         frames(&mut cpu, 300);
         let text = screen(&cpu);
         assert!(

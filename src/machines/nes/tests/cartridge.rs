@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::cpu::Cpu;
     use crate::machines::nes::cartridge::{Board, Cartridge, Mapper, Mirroring};
     use crate::machines::nes::database::Known;
 
@@ -1509,14 +1510,15 @@ mod tests {
         std::fs::write(&game, image(2, 1, [0; 10])).unwrap();
         let rom = game.to_str().unwrap();
         let known = build(rom, 0, Chosen::default()).unwrap();
-        assert!(known.memory.famicom && known.memory.zapper.is_none());
-        assert_eq!(known.memory.region, Region::Ntsc);
+        assert!(known.memory().famicom && known.memory().zapper.is_none());
+        assert_eq!(known.memory().region, Region::Ntsc);
         let chosen = Chosen {
             region: Some(Region::Pal),
             famicom: Some(false),
             zapper: Some(true),
         };
-        let nes = build(rom, 0, chosen).unwrap().memory;
+        let cpu = build(rom, 0, chosen).unwrap();
+        let nes = cpu.memory();
         assert!(!nes.famicom, "Japan's alone, but chosen a NES");
         assert!(nes.zapper.is_some(), "a Zapper chosen");
         assert_eq!(nes.region, Region::Pal);

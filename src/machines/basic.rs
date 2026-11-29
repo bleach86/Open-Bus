@@ -2,8 +2,9 @@
 //! terminal at 0xFFF8 and 0xFFF9; 0xFFF7, written, turns it off; it runs
 //! Microsoft BASIC.
 
-use crate::cpu::CPU;
+use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
+use crate::cpu::mos6502::{Mos6502, Variant};
 use crate::host::terminal::Terminal;
 use std::fmt;
 use std::io::Write;
@@ -206,8 +207,7 @@ pub const CLOCK_HZ: u32 = 1_000_000;
 /// This machine run, with BASIC: its ROM the top 16K, vectors and all; RAM
 /// below it; the terminal attached; at a megahertz.
 pub fn run(rom_opt: Option<&str>, with_terminal: bool) {
-    let mut cpu = CPU::new();
-    cpu.clock_hz = CLOCK_HZ;
+    let mut cpu = Mos6502::with_bus(Memory::default(), Variant::Nmos6502, CLOCK_HZ);
 
     let rom: Vec<u8> = if let Some(rom_path) = rom_opt {
         std::fs::read(rom_path).expect("rom file not found")
@@ -217,20 +217,20 @@ pub fn run(rom_opt: Option<&str>, with_terminal: bool) {
     };
 
     let rom_start = cpu
-        .memory
+        .memory()
         .data
         .len()
         .checked_sub(rom.len())
         .expect("ROM is larger than available memory");
-    cpu.memory.data[rom_start..].copy_from_slice(&rom);
-    cpu.memory.rom_start = Some(rom_start as u16);
+    cpu.memory_mut().data[rom_start..].copy_from_slice(&rom);
+    cpu.memory_mut().rom_start = Some(rom_start as u16);
 
     if with_terminal {
-        cpu.memory.terminal = Some(Terminal::new());
+        cpu.memory_mut().terminal = Some(Terminal::new());
         // BASIC ends its lines with CR LF itself.
         crate::host::terminal::raw_output();
     }
-    cpu.memory.power_on = Some(Instant::now());
+    cpu.memory_mut().power_on = Some(Instant::now());
 
     cpu.reset();
     cpu.execute_forever();

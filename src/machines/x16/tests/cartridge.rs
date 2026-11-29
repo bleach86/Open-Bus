@@ -7,8 +7,11 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::DEFAULT_CLOCK_HZ;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
     use crate::host::files;
     use crate::host::machine::{Input, Machine};
     use crate::host::save_state;
@@ -238,24 +241,28 @@ mod tests {
 
     #[test]
     fn in_a_save_state_its_ram_is_kept_its_rom_left_out() {
-        let mut cpu = CPU::with_bus(x16());
+        let mut cpu = Mos6502::with_bus(x16(), Variant::Nmos6502, DEFAULT_CLOCK_HZ);
         let without = save_state::state(&cpu).unwrap().len();
-        cpu.memory
+        cpu.memory_mut()
             .insert(Cartridge::from_crt(&each_kind()).unwrap(), None);
-        cpu.memory.write(0x0001, 33);
-        cpu.memory.write(0xC000, 0x21);
+        cpu.memory_mut().write(0x0001, 33);
+        cpu.memory_mut().write(0xC000, 0x21);
         let state = save_state::state(&cpu).unwrap();
         let more = state.len() - without;
         assert!(
             (4 * BANK_SIZE..5 * BANK_SIZE).contains(&more),
             "its 4 banks of RAM, its ROM left out: {more} bytes more"
         );
-        cpu.memory.write(0xC000, 0x22);
+        cpu.memory_mut().write(0xC000, 0x22);
         save_state::restore(&mut cpu, &state).unwrap();
-        assert_eq!(cpu.memory.read(0xC000), 0x21);
-        cpu.memory.write(0x0001, 32);
-        assert_eq!(cpu.memory.read(0xC000), 0xA0, "its ROM, the running one's");
-        let mut other = CPU::with_bus(x16());
+        assert_eq!(cpu.memory_mut().read(0xC000), 0x21);
+        cpu.memory_mut().write(0x0001, 32);
+        assert_eq!(
+            cpu.memory_mut().read(0xC000),
+            0xA0,
+            "its ROM, the running one's"
+        );
+        let mut other = Mos6502::with_bus(x16(), Variant::Nmos6502, DEFAULT_CLOCK_HZ);
         let not = save_state::restore(&mut other, &state).err().unwrap();
         assert!(not.contains("cartridge"), "{not}");
     }
@@ -273,10 +280,10 @@ mod tests {
         let mut cpu = x16::build(&rom.to_string_lossy(), None, Some((cartridge, None))).unwrap();
         // R49 gets there after 100 frames or so, its hardware set up.
         for _ in 0..150 {
-            cpu.memory.input(Input::default());
+            cpu.memory_mut().input(Input::default());
             cpu.run_frame();
         }
-        assert_eq!(cpu.memory.ram[0x0400], 0x42);
-        assert_eq!((cpu.memory.ram[1], cpu.pc & 0xFFFC), (32, 0xC008));
+        assert_eq!(cpu.memory_mut().ram[0x0400], 0x42);
+        assert_eq!((cpu.memory_mut().ram[1], cpu.pc() & 0xFFFC), (32, 0xC008));
     }
 }

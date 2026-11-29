@@ -219,6 +219,13 @@ desktop app can download it. On the command line it's read from `roms/x16/`.
 - **Memory.** 512K of banked RAM, as the X16 is sold, or 1M, 1.5M or 2M, as a
   board can be fitted: in Settings → Commander X16, or a game's own in its
   details; on the command line, `--ram KB` (x16emu's `-ram`).
+- **CPU.** The 65C02 it's sold with, or a 65C816 in its place, as the board
+  takes one: in Settings → Commander X16, or a game's own in its details; on
+  the command line, `--cpu 65c816` (x16emu's `-c816`). R49's KERNAL finds the
+  65C816 and runs on it; the board doesn't latch its bank byte, so its 16M is
+  the X16's 64K over again. Software using the 65C02's bit instructions (RMB,
+  SMB, BBR, BBS), which the 65C816 hasn't, doesn't run on it, as on a real
+  one. A state saved with one CPU isn't loaded with the other.
 - **SD card.** `--sd IMAGE` uses a card image of your own as the drive in
   place of a folder, written back as the machine writes to it, as x16emu's
   `-sdcard` does. `tools/make-x16-sd` makes one or adds files to it.

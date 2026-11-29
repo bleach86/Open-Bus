@@ -271,6 +271,17 @@
               <option value="2048">2M</option>
             </select></label
           >
+          <label class="setting"
+            ><span class="setting-text"
+              >CPU<small
+                >The 65C02 it's sold with, or a 65C816 in its place. A game can
+                have its own.</small
+              ></span
+            ><select id="x16-cpu">
+              <option value="w65c02">65C02</option>
+              <option value="65c816">65C816</option>
+            </select></label
+          >
         </div>
 
         <div id="pane-look" class="pane" hidden>
@@ -686,6 +697,14 @@
                 <option value="1024">1M</option>
                 <option value="1536">1.5M</option>
                 <option value="2048">2M</option>
+              </select></label
+            >
+            <label data-for="x16"
+              >CPU
+              <select data-setting="cpu">
+                <option value="">As in Settings</option>
+                <option value="w65c02">65C02</option>
+                <option value="65c816">65C816</option>
               </select></label
             >
             <label class="for-desktop"

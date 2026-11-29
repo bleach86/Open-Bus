@@ -51,8 +51,9 @@ mod tests {
 use crate::chips::pokey::Pokey;
 use crate::chips::riot6532::Riot;
 use crate::chips::tia_sound;
+use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
-use crate::cpu::{CPU, Variant};
+use crate::cpu::mos6502::{Mos6502, Variant};
 use crate::host::display::{Gamepad, SAMPLE_RATE};
 use crate::host::files;
 use crate::host::machine::{Input, Machine, Picture};
@@ -891,7 +892,7 @@ fn cartridge(image: &[u8]) -> Result<(Cartridge, Option<bool>, Option<usize>), S
 /// The 7800, on whichever host, with the game at `rom` (an .a78 or a
 /// headerless ROM, or a zip of one), its region `region`, or as its header,
 /// ProSystem's database or its name says.
-pub fn build(rom: &str, region: Option<Region>) -> Result<CPU<Atari7800>, String> {
+pub fn build(rom: &str, region: Option<Region>) -> Result<Mos6502<Atari7800>, String> {
     let path = Path::new(rom);
     let image = image(path).map_err(|e| format!("{rom}: {e}"))?;
     let (cartridge, pal, gun) = cartridge(&image).map_err(|e| format!("{rom}: {e}"))?;
@@ -910,9 +911,7 @@ pub fn build(rom: &str, region: Option<Region>) -> Result<CPU<Atari7800>, String
     atari.name = path
         .file_stem()
         .map_or(String::new(), |name| name.to_string_lossy().into_owned());
-    let mut cpu = CPU::with_bus(atari);
-    cpu.variant = Variant::Nmos6502;
-    cpu.clock_hz = clock_hz(region);
+    let mut cpu = Mos6502::with_bus(atari, Variant::Nmos6502, clock_hz(region));
     cpu.reset();
     Ok(cpu)
 }
@@ -936,8 +935,8 @@ pub fn size(region: Region) -> (u32, u32) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(rom: &str, fullscreen: bool, region: Option<Region>) {
     let cpu = build(rom, region).unwrap_or_else(|e| panic!("{e}"));
-    let region = cpu.memory.region;
-    let title = cpu.memory.title();
+    let region = cpu.memory().region;
+    let title = cpu.memory().title();
     let window = Window::new(&title, WIDTH, height(region), size(region), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(rom))).run();
 }

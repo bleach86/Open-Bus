@@ -620,12 +620,13 @@ impl Library {
 
 /// What a game can have of its own, and what each can be: as the emulator's
 /// options have them, but quick resume's.
-pub const CHOICES: [(&str, &[&str]); 6] = [
+pub const CHOICES: [(&str, &[&str]); 7] = [
     ("region", &["ntsc", "pal"]),
     ("console", &["nes", "famicom"]),
     ("port2", &["controller", "zapper"]),
     ("ram", &["ones", "zeros", "random"]),
     ("memory", &["512", "1024", "1536", "2048"]),
+    ("cpu", &["w65c02", "65c816"]),
     ("resume", &["on", "off"]),
 ];
 

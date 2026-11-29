@@ -11,15 +11,15 @@ install. Add your own games and it runs them.
 
 ![Castlevania III and Super Mario Bros. 3 on the NES, Nox Archaist on the Apple IIe, Planet X16 on the Commander X16, Commando on the Atari 7800, and River Raid on the Atari 2600](docs/images/games.png)
 
-| Machine               | What's there                                                                                                                                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **NES and Famicom**   | NTSC and PAL, over 70 iNES mappers, the Famicom Disk System, the Zapper, and expansion sound (VRC6, Namco 163, MMC5, FDS)                                                                                                    |
-| **Apple II+ and IIe** | Original or enhanced IIe; Disk II with `.dsk`, `.do`, `.po`, `.nib` and `.woz`; a hard disk card; Mockingboards; a clock card; a Super Serial Card with a Hayes modem that dials BBSes on the internet                       |
-| **Atari 2600**        | The common bank-switching schemes, NTSC and PAL                                                                                                                                                                              |
-| **Atari 7800**        | MARIA, POKEY cartridges, and 2600 games as the 7800 plays them                                                                                                                                                               |
-| **Commander X16**     | 65C02 at 8 MHz, VERA video and sound, the YM2151, its drive as a folder (as x16emu's HostFS) or an SD card, cartridges, the mouse, the RTC, SNES pads, and TexElec's network card with a Zimodem WiFi modem that dials BBSes |
-| **Skink**             | A small 6502 computer of our own, built to run GeckOS                                                                                                                                                                        |
-| **BASIC**             | A bare 6502 with Microsoft BASIC in a terminal                                                                                                                                                                               |
+| Machine               | What's there                                                                                                                                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **NES and Famicom**   | NTSC and PAL, over 70 iNES mappers, the Famicom Disk System, the Zapper, and expansion sound (VRC6, Namco 163, MMC5, FDS)                                                                                                                  |
+| **Apple II+ and IIe** | Original or enhanced IIe; Disk II with `.dsk`, `.do`, `.po`, `.nib` and `.woz`; a hard disk card; Mockingboards; a clock card; a Super Serial Card with a Hayes modem that dials BBSes on the internet                                     |
+| **Atari 2600**        | The common bank-switching schemes, NTSC and PAL                                                                                                                                                                                            |
+| **Atari 7800**        | MARIA, POKEY cartridges, and 2600 games as the 7800 plays them                                                                                                                                                                             |
+| **Commander X16**     | 65C02 (or a 65C816) at 8 MHz, VERA video and sound, the YM2151, its drive as a folder (as x16emu's HostFS) or an SD card, cartridges, the mouse, the RTC, SNES pads, and TexElec's network card with a Zimodem WiFi modem that dials BBSes |
+| **Skink**             | A small 6502 computer of our own, built to run GeckOS                                                                                                                                                                                      |
+| **BASIC**             | A bare 6502 with Microsoft BASIC in a terminal                                                                                                                                                                                             |
 
 Every machine has save states, rewind (held), fast-forward, controls you can
 rebind, and a menu that works with just a gamepad.
@@ -33,15 +33,19 @@ together, for anyone changing it.
 
 ## Cycle accuracy
 
-The 6502 core is cycle-accurate. It makes one bus access per cycle, every read
-and write the real chip makes, including the dummy ones. Each machine sees
+The CPU cores, the 6502 family's and the 65C816's, are cycle-accurate. Each
+makes one bus access per cycle, every read and write the real chip makes,
+including the dummy ones. Each machine sees
 those accesses in order and clocks its other chips by them, so interrupt
 timing, DMA and mid-instruction effects come out as on hardware, with no
 special cases.
 
-The core is checked against Tom Harte's SingleStepTests, which compare every
+They're checked against Tom Harte's SingleStepTests, which compare every
 cycle's bus access for the NMOS 6502, the Synertek, Rockwell and WDC 65C02s,
-and the NES's 2A03. Klaus Dormann's functional and decimal tests run too.
+the NES's 2A03 and the 65C816. The 65C816 passes all of them but two, where
+the tests disagree with WDC's datasheet, and the core follows the datasheet:
+the pointer read of `JMP (a,x)` and `JSR (a,x)`, and `PLB` in emulation mode
+at S = $01FF. Klaus Dormann's functional and decimal tests run on both.
 
 How finely the rest of each machine runs:
 
@@ -189,7 +193,10 @@ under EmulationStation: hold Select and Start together to go back to it.
 ```sh
 cargo test
 tools/fetch-harte && cargo test --release harte    # Tom Harte's 6502 family tests
-tools/fetch-dormann && cargo test dormann          # Klaus Dormann's 6502 tests
+tools/fetch-harte-65816 && cargo test --release harte_65816 -- --ignored
+                                                   # and his 65C816 tests (2.5 GB)
+tools/fetch-dormann && cargo test dormann          # Klaus Dormann's tests, both cores
+tools/fetch-x16-rom && cargo test x16              # the X16's, on its R49 ROM
 ```
 
 ## Credits

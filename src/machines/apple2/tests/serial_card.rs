@@ -6,7 +6,10 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::DEFAULT_CLOCK_HZ;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::{Registers, Variant};
     use crate::machines::apple2::serial_card::{FIRMWARE, SerialCard};
     use crate::machines::apple2::{Apple2, CLOCK_HZ};
     use std::io::{Read, Write};
@@ -41,52 +44,61 @@ mod tests {
 
     /// An Apple with the card in slot 2, and an RTS at $FF58, as the
     /// monitor has, for the firmware to find its slot by.
-    fn apple() -> CPU<Apple2> {
+    fn apple() -> Mos6502<Apple2> {
         let mut rom = vec![0xEA; 0x3000];
         rom[0xFF58 - 0xD000] = 0x60;
         let mut apple = Apple2::new(rom);
         apple.serial = Some(SerialCard::new(CLOCK_HZ));
-        let mut cpu = CPU::with_bus(apple);
-        cpu.sp = 0xFF;
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, DEFAULT_CLOCK_HZ);
+        cpu.set_registers(Registers {
+            sp: 0xFF,
+            ..cpu.registers()
+        });
         cpu
     }
 
     /// The firmware called at `entry`, with A, X and Y, back to $1000, a
     /// frame at a time as long as it waits: its A, X and Y then.
-    fn call(cpu: &mut CPU<Apple2>, entry: u16, (a, x, y): (u8, u8, u8)) -> (u8, u8, u8) {
+    fn call(cpu: &mut Mos6502<Apple2>, entry: u16, (a, x, y): (u8, u8, u8)) -> (u8, u8, u8) {
         cpu.push_word(0x0FFF);
-        (cpu.a, cpu.x, cpu.y, cpu.pc) = (a, x, y, entry);
-        let start = cpu.clock;
-        while cpu.pc != 0x1000 {
-            assert!(cpu.clock - start < 200_000, "not back from ${entry:04X}");
+        cpu.set_registers(Registers {
+            a,
+            x,
+            y,
+            pc: entry,
+            ..cpu.registers()
+        });
+        let start = cpu.clock();
+        while cpu.pc() != 0x1000 {
+            assert!(cpu.clock() - start < 200_000, "not back from ${entry:04X}");
             cpu.execute(1);
         }
-        (cpu.a, cpu.x, cpu.y)
+        (cpu.registers().a, cpu.registers().x, cpu.registers().y)
     }
 
-    fn sent(cpu: &mut CPU<Apple2>) -> Vec<u8> {
-        std::mem::take(&mut cpu.memory.serial.as_mut().unwrap().acia.outgoing)
+    fn sent(cpu: &mut Mos6502<Apple2>) -> Vec<u8> {
+        std::mem::take(&mut cpu.memory_mut().serial.as_mut().unwrap().acia.outgoing)
     }
 
     #[test]
     fn basics_pr_and_in_send_and_take_through_its_own_entries() {
         let mut cpu = apple();
         // PR#2: CSW at $C200, a character printed.
-        cpu.memory.ram[0x36..0x38].copy_from_slice(&[0x00, 0xC2]);
+        cpu.memory_mut().ram[0x36..0x38].copy_from_slice(&[0x00, 0xC2]);
         let after = call(&mut cpu, 0xC200, (0xC8, 0x11, 0x22));
         assert_eq!(after, (0xC8, 0x11, 0x22), "A, X and Y as they were");
         assert_eq!(
-            &cpu.memory.ram[0x36..0x38],
+            &cpu.memory().ram[0x36..0x38],
             &[0x07, 0xC2],
             "CSW, its output entry"
         );
-        assert_eq!(cpu.memory.ram[0x07F8], 0xC2, "MSLOT");
+        assert_eq!(cpu.memory_mut().ram[0x07F8], 0xC2, "MSLOT");
         call(&mut cpu, 0xC207, (0xC9, 0, 0));
         cpu.execute(3_000);
         assert_eq!(sent(&mut cpu), b"HI", "bit 7 clear");
         // IN#2: KSW at $C200, the next character taken.
-        cpu.memory.ram[0x38..0x3A].copy_from_slice(&[0x00, 0xC2]);
-        cpu.memory
+        cpu.memory_mut().ram[0x38..0x3A].copy_from_slice(&[0x00, 0xC2]);
+        cpu.memory_mut()
             .serial
             .as_mut()
             .unwrap()
@@ -96,7 +108,7 @@ mod tests {
         let (a, ..) = call(&mut cpu, 0xC200, (0xA0, 0, 0));
         assert_eq!(a, b'O' | 0x80, "bit 7 set");
         assert_eq!(
-            &cpu.memory.ram[0x38..0x3A],
+            &cpu.memory().ram[0x38..0x3A],
             &[0x05, 0xC2],
             "KSW, its input entry"
         );
@@ -110,18 +122,18 @@ mod tests {
         let entry = |offset: usize| 0xC200 | FIRMWARE[offset] as u16;
         let (_, x, _) = call(&mut cpu, entry(0x0D), (0, 0xC2, 0x20));
         assert_eq!(x, 0, "INIT, no error");
-        let acia = &mut cpu.memory.serial.as_mut().unwrap().acia;
+        let acia = &mut cpu.memory_mut().serial.as_mut().unwrap().acia;
         assert_eq!(acia.rate(), 9600);
         call(&mut cpu, entry(0x0F), (b'A', 0xC2, 0x20));
         cpu.execute(3_000);
         assert_eq!(sent(&mut cpu), b"A", "WRITE");
-        let status = |cpu: &mut CPU<Apple2>, request: u8| {
+        let status = |cpu: &mut Mos6502<Apple2>, request: u8| {
             call(cpu, entry(0x10), (request, 0xC2, 0x20));
-            cpu.status.carry
+            cpu.registers().status.carry
         };
         assert!(status(&mut cpu, 0), "ready for a byte out");
         assert!(!status(&mut cpu, 1), "nothing in");
-        cpu.memory
+        cpu.memory_mut()
             .serial
             .as_mut()
             .unwrap()

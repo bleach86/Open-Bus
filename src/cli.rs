@@ -7,10 +7,12 @@
 //! where the Apple's ROMs are; Android's game screen gives it the same
 //! command line; a launcher, as EmulationStation, can too.
 
+use crate::cpu::Chip;
+use crate::cpu::mos6502::Variant;
 use crate::host::machine::PowerOnRam;
 use crate::machines::apple2::video::Monitor;
 use crate::machines::region::Region;
-use crate::{cpu, host, machines};
+use crate::{host, machines};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -193,6 +195,10 @@ pub(crate) enum Machine {
         /// to 2048 (2M); 512, as it's sold, if it's not given.
         #[arg(long, value_name = "KB", default_value_t = 512)]
         ram: u32,
+        /// Its CPU: the WDC 65C02 it's sold with, or a 65C816 in its place,
+        /// as x16emu's -c816 has it.
+        #[arg(long, value_parser = choice(machines::x16::CHIPS, Chip::parse), default_value = "w65c02")]
+        cpu: Chip,
     },
     /// The screen that changes the controls, alone.
     ///
@@ -251,8 +257,8 @@ pub(crate) struct Apple {
     /// Its CPU, not its own (a II+'s 6502, an enhanced IIe's 65C02): a
     /// 6502; a 65C02, the base one, as the enhanced IIe's; Rockwell's; or
     /// WDC's.
-    #[arg(long, value_parser = choice(["6502", "65c02", "r65c02", "w65c02"], cpu_named))]
-    pub(crate) cpu: Option<cpu::Variant>,
+    #[arg(long, value_parser = choice(["6502", "65c02", "r65c02", "w65c02"], Variant::parse))]
+    pub(crate) cpu: Option<Variant>,
     /// Its picture in colour, or a monochrome monitor's: F8 switches.
     #[arg(long, default_value = "colour", value_parser = choice(Monitor::ALL.map(Monitor::name), monitor_named))]
     pub(crate) monitor: Monitor,
@@ -276,16 +282,6 @@ fn choice<const N: usize, T: Clone + Send + Sync + 'static>(
     parse: fn(&str) -> Option<T>,
 ) -> impl TypedValueParser<Value = T> {
     PossibleValuesParser::new(names).map(move |name| parse(&name).expect("one of the names"))
-}
-
-fn cpu_named(name: &str) -> Option<cpu::Variant> {
-    match name {
-        "6502" => Some(cpu::Variant::Nmos6502),
-        "65c02" => Some(cpu::Variant::Synertek65C02),
-        "r65c02" => Some(cpu::Variant::Rockwell65C02),
-        "w65c02" => Some(cpu::Variant::Wdc65C02),
-        _ => None,
-    }
 }
 
 fn monitor_named(name: &str) -> Option<Monitor> {
@@ -400,13 +396,14 @@ pub fn run(args: Vec<String>) {
             cart,
             old_card,
             ram,
+            cpu,
         }) => {
             let drive = X16Drive {
                 sd,
                 fsroot,
                 old_card,
             };
-            x16(rom, game, drive, cart, ram, fullscreen)
+            x16(rom, game, drive, cart, ram, cpu, fullscreen)
         }
         Some(Machine::Controls) => machines::nes::controls(),
         Some(Machine::Pads) => host::pads::report(),
@@ -522,6 +519,7 @@ fn x16(
     drive: X16Drive,
     cart: Option<String>,
     ram: u32,
+    cpu: Chip,
     fullscreen: bool,
 ) {
     use machines::x16::{self, Drive, game::Played};
@@ -574,7 +572,15 @@ fn x16(
             })
         }
     };
-    x16::run(&rom, drive, played_game, cart.as_deref(), ram, fullscreen);
+    x16::run(
+        &rom,
+        drive,
+        played_game,
+        cart.as_deref(),
+        ram,
+        cpu,
+        fullscreen,
+    );
 }
 
 /// Android's way in: SDL's activity calls this, with the arguments it's

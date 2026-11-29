@@ -32,9 +32,13 @@
 //! the other machines here. What isn't anything reads as the bus was left,
 //! the address's high byte.
 //!
-//! The 65C02's VPB, low as it reads a vector, has them read from ROM
-//! bank 0, `$01` as it was: the KERNAL's handlers in RAM, saving it and
-//! setting bank 0 themselves.
+//! The CPU's VPB, low as it reads a vector, sets the ROM bank the board
+//! has in to 0, `$01` read back as it was, as R49's notes have it ("sets
+//! the hardware ROM bank to 0 immediately before reading a ROM vector. The
+//! previous ROM bank will still be in zp `$01` upon interrupt handler
+//! entry"): the KERNAL's handlers saving `$01` and writing it back, bank 0
+//! in till then. The 65C816's handler counts on it, jumping straight into
+//! bank 0's ROM.
 //!
 //! Its keyboard's keys are the host's, each pressed and let go, by its
 //! place; what's pasted is typed as its keys (`keyboard`); its SNES
@@ -61,6 +65,7 @@
 mod tests {
     mod card;
     mod cartridge;
+    mod cpu816;
     mod game;
     mod host_fs;
     mod i2c;
@@ -86,8 +91,13 @@ pub mod vera_fx;
 
 use crate::chips::via6522::Via6522;
 use crate::chips::ym2151::Ym2151;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::cpu::Chip;
+use crate::cpu::Cpu;
 use crate::cpu::bus::{Bus, Registers};
-use crate::cpu::{CPU, Variant};
+use crate::cpu::mos6502::{Mos6502, Variant};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::cpu::w65c816::W65C816;
 use crate::host::clock;
 use crate::host::display::{Gamepad, Key, Pointer, Scancode};
 use crate::host::files;
@@ -229,9 +239,9 @@ pub struct X16 {
     #[serde(skip)]
     until: u32,
     nmi: u8,
-    /// VPB low, a vector being read: from ROM bank 0, whatever `$01` says.
-    #[serde(skip)]
-    vector_pull: bool,
+    /// The ROM bank the board has in: `$01` as it was last written, or 0
+    /// from a vector pulled (VPB) till it's written again.
+    rom_bank: u8,
     /// Reset, as the SMC's been asked, at the next cycle; powered off.
     resetting: bool,
     powered_off: bool,
@@ -328,7 +338,7 @@ impl X16 {
             gone: 0,
             until: 0,
             nmi: 0,
-            vector_pull: false,
+            rom_bank: 0,
             resetting: false,
             powered_off: false,
             stolen: 0,
@@ -362,7 +372,7 @@ impl X16 {
     /// What's on RESET: the bank registers, the VIAs, VERA, I2C's lines.
     fn reset_devices(&mut self) {
         self.catch_up();
-        (self.ram[0], self.ram[1]) = (0, 0);
+        (self.ram[0], self.ram[1], self.rom_bank) = (0, 0, 0);
         for via in &mut self.vias {
             via.reset();
         }
@@ -404,10 +414,10 @@ impl X16 {
             .filter(|flags| (0x0200..0x0400).contains(flags));
     }
 
-    /// What's at `addr` of the ROM bank `$01` has, or the cartridge's, as
-    /// it's read without its being a read.
+    /// What's at `addr` of the ROM bank in, or the cartridge's, as it's
+    /// read without its being a read.
     fn peek_rom(&self, addr: u16) -> u8 {
-        match (self.ram[1] as usize, &self.cartridge) {
+        match (self.rom_bank as usize, &self.cartridge) {
             (bank, _) if bank < ROM_BANKS => self.rom[bank * ROM_BANK + (addr as usize - 0xC000)],
             (bank, Some(cartridge)) => cartridge.read(bank as u8, addr),
             _ => 0,
@@ -803,8 +813,7 @@ impl Bus for X16 {
                 }
                 _ => open,
             },
-            0xC000..=0xFFFF if self.vector_pull => self.rom[addr as usize - 0xC000],
-            0xC000..=0xFFFF => match (self.ram[1], &self.cartridge) {
+            0xC000..=0xFFFF => match (self.rom_bank, &self.cartridge) {
                 (bank, _) if (bank as usize) < ROM_BANKS => {
                     self.rom[bank as usize * ROM_BANK + (addr as usize - 0xC000)]
                 }
@@ -816,6 +825,7 @@ impl Bus for X16 {
 
     fn write(&mut self, addr: u16, value: u8) {
         match addr {
+            0x0001 => (self.ram[1], self.rom_bank) = (value, value),
             0x0000..=0x9EFF => self.ram[addr as usize] = value,
             0x9F00..=0x9F0F => {
                 self.vias[0].write(addr as u8, value);
@@ -857,7 +867,7 @@ impl Bus for X16 {
             }
             // ROM, not written; a cartridge's, as it has it.
             0xC000..=0xFFFF => {
-                if let (bank @ 32.., Some(cartridge)) = (self.ram[1], &mut self.cartridge) {
+                if let (bank @ 32.., Some(cartridge)) = (self.rom_bank, &mut self.cartridge) {
                     cartridge.write(bank, addr, value);
                 }
             }
@@ -887,7 +897,9 @@ impl Bus for X16 {
     }
 
     fn vector_pull(&mut self, pulling: bool) {
-        self.vector_pull = pulling;
+        if pulling {
+            self.rom_bank = 0;
+        }
     }
 
     /// What's pasted, into the KERNAL's keyboard buffer as it has room,
@@ -977,8 +989,8 @@ impl Machine for X16 {
     fn debug(&self) -> Vec<String> {
         vec![
             format!(
-                "X16 RAM BANK {:02X} ROM BANK {:02X}",
-                self.ram[0], self.ram[1]
+                "X16 RAM BANK {:02X} ROM BANK {:02X} ($01 {:02X})",
+                self.ram[0], self.rom_bank, self.ram[1]
             ),
             format!(
                 "KEYS {} TYPING {} PASTING {}",
@@ -1106,7 +1118,9 @@ impl Machine for X16 {
             RAM_BANKS => String::new(),
             banks => format!(", {}K RAM", banks * 8),
         };
-        format!("Commander X16, ROM {:08X}{ram}{cartridge}", self.rom_crc)
+        // Its states' second form, the ROM bank in kept apart from $01: one
+        // of the first not loaded as one of these.
+        format!("Commander X16 2, ROM {:08X}{ram}{cartridge}", self.rom_crc)
     }
 
     fn keep(&mut self, running: &mut X16) {
@@ -1393,12 +1407,12 @@ pub fn blank_card(card: &Path) -> Result<(), String> {
 
 /// The X16 with the ROM at `rom`, turned on, its SD card the image at
 /// `sd_card`, if there's one; in its slot `cartridge`, if there's one, its
-/// NVRAM kept in the file it's given.
-pub fn build(
+/// NVRAM kept in the file it's given. Its CPU still to be fitted (`fitted`).
+pub fn board(
     rom: &str,
     sd_card: Option<&str>,
     cartridge: Option<(Cartridge, Option<&Path>)>,
-) -> Result<CPU<X16>, String> {
+) -> Result<X16, String> {
     let path = Path::new(rom);
     let bytes = files::read(path).map_err(|e| format!("{rom}: {e}"))?;
     let mut x16 = X16::new(&bytes).map_err(|e| format!("{rom}: {e}"))?;
@@ -1412,12 +1426,31 @@ pub fn build(
         .parent()
         .and_then(Path::file_name)
         .map_or(String::new(), |name| name.to_string_lossy().into_owned());
-    let mut cpu = CPU::with_bus(x16);
-    cpu.variant = Variant::Wdc65C02;
-    cpu.clock_hz = CLOCK_HZ;
-    cpu.reset();
-    Ok(cpu)
+    Ok(x16)
 }
+
+/// `x16` with a CPU in its socket, `variant` of its kind, reset: the WDC
+/// 65C02 it's sold with, or a WDC 65C816, which the board takes in its
+/// place, as x16emu's -c816 has it. The board doesn't latch the 816's bank
+/// byte, so its 16M is the 65C02's 64K over and over; VPB, as it pulls a
+/// vector, has ROM bank 0, as for the 65C02.
+pub fn fitted<C: Cpu<Bus = X16>>(x16: X16, variant: C::Variant) -> C {
+    let mut cpu = C::with_bus(x16, variant, CLOCK_HZ);
+    cpu.reset();
+    cpu
+}
+
+/// The X16 as `board` has it, with the WDC 65C02 it's sold with.
+pub fn build(
+    rom: &str,
+    sd_card: Option<&str>,
+    cartridge: Option<(Cartridge, Option<&Path>)>,
+) -> Result<Mos6502<X16>, String> {
+    Ok(fitted(board(rom, sd_card, cartridge)?, Variant::Wdc65C02))
+}
+
+/// The CPUs its socket takes, as `--cpu=` and its settings name them.
+pub const CHIPS: [&str; 2] = ["w65c02", "65c816"];
 
 /// How big its picture's shown: half as big again, 960 by 720.
 pub fn size() -> (u32, u32) {
@@ -1436,7 +1469,7 @@ pub enum Drive {
 /// the cartridge at `cartridge_at` in its slot, if there's one, its NVRAM
 /// kept as a game's save is, its .srm; its state saved as its cartridge's,
 /// or its game's, or its SD card's, or its ROM's, with none. Its banked RAM
-/// `ram_kb`.
+/// `ram_kb`; its CPU `chosen`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(
     rom: &str,
@@ -1444,6 +1477,7 @@ pub fn run(
     game: Option<&str>,
     cartridge_at: Option<&str>,
     ram_kb: u32,
+    chosen: Chip,
     fullscreen: bool,
 ) {
     let sd_card = match &drive {
@@ -1456,26 +1490,35 @@ pub fn run(
         let inserted = cartridge(Path::new(at)).unwrap_or_else(|e| panic!("{e}"));
         (inserted, nvram.as_deref())
     });
-    let mut cpu = build(rom, sd_card, inserted).unwrap_or_else(|e| panic!("{e}"));
-    cpu.memory
-        .set_ram_kb(ram_kb)
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut x16 = board(rom, sd_card, inserted).unwrap_or_else(|e| panic!("{e}"));
+    x16.set_ram_kb(ram_kb).unwrap_or_else(|e| panic!("{e}"));
     if let Drive::Folder(played) = drive {
-        cpu.memory
-            .share_folder(&played.root, &played.start_in, played.program);
+        x16.share_folder(&played.root, &played.start_in, played.program);
     }
     let before = Path::new(NVRAM_FILE);
-    cpu.memory
-        .keep_nvram(&saves::machine(NVRAM_SAVE, before), before);
+    x16.keep_nvram(&saves::machine(NVRAM_SAVE, before), before);
     let phone_book = saves::machine(PHONE_BOOK_SAVE, Path::new(PHONE_BOOK_FILE));
-    cpu.memory.network.modem.phone_book.keep_in(&phone_book);
+    x16.network.modem.phone_book.keep_in(&phone_book);
     if let Some(game) = game.or(cartridge_at) {
-        cpu.memory.name = game_name(Path::new(game));
+        x16.name = game_name(Path::new(game));
     }
-    let title = cpu.memory.title();
-    let window = Window::new(&title, WIDTH, HEIGHT, size(), fullscreen);
     let first = cartridge_at.or(game).or(sd_card).unwrap_or(rom);
     let state = save_state::path(Path::new(first));
+    match chosen {
+        Chip::Mos6502(variant) => run_on(fitted::<Mos6502<X16>>(x16, variant), state, fullscreen),
+        Chip::W65C816(variant) => run_on(fitted::<W65C816<X16>>(x16, variant), state, fullscreen),
+    }
+}
+
+/// `cpu`'s X16 run in a window, its state kept at `state`.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_on<C: Cpu<Bus = X16> + Serialize + serde::de::DeserializeOwned>(
+    cpu: C,
+    state: PathBuf,
+    fullscreen: bool,
+) {
+    let title = cpu.memory().title();
+    let window = Window::new(&title, WIDTH, HEIGHT, size(), fullscreen);
     Host::new(cpu, Box::new(window), state).run();
 }
 

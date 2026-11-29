@@ -8,7 +8,10 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::FULL_SPEED;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
     use crate::host::files;
     use crate::host::machine::Machine;
     use crate::machines::apple2::disk_image::Disk;
@@ -120,21 +123,21 @@ mod tests {
     }
 
     /// An Apple II+ with the card and `disk`, reset; None without the ROMs.
-    fn apple(disk: Disk) -> Option<CPU<Apple2>> {
+    fn apple(disk: Disk) -> Option<Mos6502<Apple2>> {
         let rom = std::fs::read(dir().join("Apple2_Plus.rom")).ok()?;
         let mut apple = Apple2::new(rom);
         apple.disk2 = Some(card(disk)?);
-        let mut cpu = CPU::with_bus(apple);
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
         cpu.reset();
         Some(cpu)
     }
 
     /// Run until a line on the screen has `text`, for up to `seconds`.
-    fn run_until(cpu: &mut CPU<Apple2>, text: &str, seconds: u32) -> bool {
-        let until = cpu.clock + seconds * CLOCK_HZ;
-        let shown = |cpu: &CPU<Apple2>| cpu.memory.text().iter().any(|line| line.contains(text));
-        while !shown(cpu) && cpu.clock < until {
+    fn run_until(cpu: &mut Mos6502<Apple2>, text: &str, seconds: u32) -> bool {
+        let until = cpu.clock() + seconds * CLOCK_HZ;
+        let shown =
+            |cpu: &Mos6502<Apple2>| cpu.memory().text().iter().any(|line| line.contains(text));
+        while !shown(cpu) && cpu.clock() < until {
             cpu.execute(100_000);
         }
         shown(cpu)
@@ -142,34 +145,34 @@ mod tests {
 
     /// Run until the cursor's line (the monitor's CV, at $25) is the
     /// prompt, `]` alone, for up to `seconds`.
-    fn run_to_prompt(cpu: &mut CPU<Apple2>, seconds: u32) -> bool {
-        let until = cpu.clock + seconds * CLOCK_HZ;
-        let prompt = |cpu: &CPU<Apple2>| {
-            cpu.memory.text()[(cpu.memory.ram[0x25] as usize).min(23)].trim_end() == "]"
+    fn run_to_prompt(cpu: &mut Mos6502<Apple2>, seconds: u32) -> bool {
+        let until = cpu.clock() + seconds * CLOCK_HZ;
+        let prompt = |cpu: &Mos6502<Apple2>| {
+            cpu.memory().text()[(cpu.memory().ram[0x25] as usize).min(23)].trim_end() == "]"
         };
-        while !prompt(cpu) && cpu.clock < until {
+        while !prompt(cpu) && cpu.clock() < until {
             cpu.execute(100_000);
         }
         prompt(cpu)
     }
 
     /// The keys typed, each when the last has been taken.
-    fn type_in(cpu: &mut CPU<Apple2>, keys: &[u8]) {
+    fn type_in(cpu: &mut Mos6502<Apple2>, keys: &[u8]) {
         for &key in keys {
-            while cpu.memory.keyboard & 0x80 != 0 {
+            while cpu.memory_mut().keyboard & 0x80 != 0 {
                 cpu.execute(1_000);
             }
-            cpu.memory.press(key);
+            cpu.memory_mut().press(key);
         }
     }
 
     /// DOS 3.3 booted, at its prompt, the screen cleared.
-    fn booted(disk: Disk) -> Option<CPU<Apple2>> {
+    fn booted(disk: Disk) -> Option<Mos6502<Apple2>> {
         let mut cpu = apple(disk)?;
         assert!(
             run_until(&mut cpu, "DOS VERSION 3.3", 10),
             "DOS 3.3 not up: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         cpu.execute(CLOCK_HZ); // to the prompt
         type_in(&mut cpu, b"HOME\r");
@@ -184,7 +187,7 @@ mod tests {
             return;
         };
         let file = std::env::temp_dir().join(format!("cpu_emu_saved_{}.dsk", std::process::id()));
-        cpu.memory.disk2.as_mut().unwrap().drives[0]
+        cpu.memory_mut().disk2.as_mut().unwrap().drives[0]
             .disk
             .as_mut()
             .unwrap()
@@ -196,16 +199,16 @@ mod tests {
         assert!(
             run_until(&mut cpu, " TEST", 10),
             "TEST not in the catalog: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
-        cpu.memory.keep_saved(false);
+        cpu.memory_mut().keep_saved(false);
         files::all_saved();
         assert!(!file.exists(), "saved while the disk was still turning");
         // Saved at the frame's end after the drive stops.
-        while cpu.memory.disk2.as_ref().unwrap().spinning() {
+        while cpu.memory_mut().disk2.as_ref().unwrap().spinning() {
             cpu.execute(100_000);
         }
-        cpu.memory.keep_saved(false);
+        cpu.memory_mut().keep_saved(false);
         files::all_saved();
 
         let image = std::fs::read(&file).expect("the image not saved");
@@ -215,7 +218,7 @@ mod tests {
         assert!(
             run_until(&mut cpu, "SAVED ON DISK", 5),
             "TEST didn't run: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
     }
 
@@ -230,19 +233,19 @@ mod tests {
         // A disk never formatted: no flux changes, anywhere.
         let mut blank = Disk::from_dsk(&vec![0; 143_360]).unwrap();
         blank.tracks.iter_mut().for_each(|track| track.fill(0));
-        cpu.memory.disk2.as_mut().unwrap().drives[0].disk = Some(blank);
+        cpu.memory_mut().disk2.as_mut().unwrap().drives[0].disk = Some(blank);
         type_in(&mut cpu, b"INIT HELLO\r");
         cpu.execute(CLOCK_HZ);
         assert!(
             run_to_prompt(&mut cpu, 60),
             "INIT didn't finish: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
-        while cpu.memory.disk2.as_ref().unwrap().spinning() {
+        while cpu.memory_mut().disk2.as_ref().unwrap().spinning() {
             cpu.execute(100_000);
         }
 
-        let image = cpu.memory.disk2.as_ref().unwrap().drives[0]
+        let image = cpu.memory_mut().disk2.as_ref().unwrap().drives[0]
             .disk
             .as_ref()
             .unwrap()
@@ -253,7 +256,7 @@ mod tests {
         assert!(
             run_until(&mut cpu, "FORMATTED BY INIT", 10),
             "it didn't boot: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
     }
 
@@ -263,7 +266,7 @@ mod tests {
             eprintln!("disk writing test: no ROMs or System Master in roms/apple2/");
             return;
         };
-        cpu.memory.disk2.as_mut().unwrap().drives[0]
+        cpu.memory_mut().disk2.as_mut().unwrap().drives[0]
             .disk
             .as_mut()
             .unwrap()
@@ -272,10 +275,10 @@ mod tests {
         assert!(
             run_until(&mut cpu, "WRITE PROTECTED", 10),
             "no WRITE PROTECTED: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         assert!(
-            !cpu.memory.disk2.as_ref().unwrap().drives[0]
+            !cpu.memory_mut().disk2.as_ref().unwrap().drives[0]
                 .disk
                 .as_ref()
                 .unwrap()

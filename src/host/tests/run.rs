@@ -8,7 +8,9 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::{CPU, Variant};
+    use crate::cpu::Cpu;
+    use crate::cpu::DEFAULT_CLOCK_HZ;
+    use crate::cpu::mos6502::{Mos6502, Variant};
     use crate::host::controls::{Action, Controls};
     use crate::host::display::{Display, Gamepad, Key, Scancode};
     use crate::host::machine::Machine;
@@ -159,15 +161,14 @@ mod tests {
 
     /// The NES with a cartridge of NOPs, battery backed, in the test's
     /// window, its state kept at a file for `name`.
-    fn host(name: &str) -> (Host<Nes>, Rc<RefCell<Seen>>, std::path::PathBuf) {
+    fn host(name: &str) -> (Host<Mos6502<Nes>>, Rc<RefCell<Seen>>, std::path::PathBuf) {
         let mut image = b"NES\x1A\x01\x01\x02".to_vec();
         image.extend([0; 9]);
         image.extend([0xEA; 0x4000 + 0x2000]);
         let mut nes = Nes::new(Cartridge::new(&image).unwrap());
         nes.name = "Test".to_string();
         nes.overscan = 8;
-        let mut cpu = CPU::with_bus(nes);
-        cpu.variant = Variant::Ricoh2A03;
+        let mut cpu = Mos6502::with_bus(nes, Variant::Ricoh2A03, DEFAULT_CLOCK_HZ);
         cpu.reset();
         let seen = Rc::new(RefCell::new(Seen::default()));
         let state =
@@ -198,7 +199,7 @@ mod tests {
         assert!(seen.samples > 0, "no sound played");
         assert_eq!(seen.title, "NES   Test");
         assert!(
-            host.cpu.memory.sound().is_empty(),
+            host.cpu.memory_mut().sound().is_empty(),
             "the sound played not taken"
         );
     }
@@ -241,7 +242,7 @@ mod tests {
         let (mut host, seen, _) = host("rewind");
         // A frame's mark in RAM, as it's kept every other frame: 2, 4, ... 20.
         for frame in 1..=20 {
-            host.cpu.memory.ram[0x123] = frame;
+            host.cpu.memory_mut().ram[0x123] = frame;
             host.frame();
         }
         assert_eq!(host.moments.as_ref().unwrap().len(), 10);
@@ -250,7 +251,7 @@ mod tests {
         let mut back = Vec::new();
         for _ in 0..12 {
             host.frame();
-            back.push(host.cpu.memory.ram[0x123]);
+            back.push(host.cpu.memory_mut().ram[0x123]);
         }
         assert_eq!(
             back,
@@ -263,7 +264,7 @@ mod tests {
 
         // Let go: on from there, kept again, its notice gone.
         seen.borrow_mut().rewind = false;
-        host.cpu.memory.ram[0x123] = 99;
+        host.cpu.memory_mut().ram[0x123] = 99;
         host.frame();
         host.frame();
         assert!(host.notice.is_none(), "its notice still up");
@@ -286,7 +287,7 @@ mod tests {
         let mut a = String::new();
         for _ in 0..8 {
             host.frame();
-            let nes = &host.cpu.memory;
+            let nes = host.cpu.memory();
             a.push(if nes.gamepad.a { 'A' } else { '.' });
             assert!(!nes.gamepad.turbo_a, "turbo given to the machine");
             assert!(nes.gamepad_2.b, "B held as well, let go");
@@ -306,23 +307,23 @@ mod tests {
         let band = seen.borrow().last[(ppu::HEIGHT - 16 - 12) * width..].to_vec();
         assert!(band.contains(&0xFFFFFF), "no notice on its picture");
 
-        host.cpu.memory.ram[0x123] = 0x5A;
+        host.cpu.memory_mut().ram[0x123] = 0x5A;
         seen.borrow_mut().function_keys.push(2);
         host.frame();
         assert_eq!(host.notice.as_ref().unwrap().0, "State saved");
-        let clock = host.cpu.clock;
-        host.cpu.memory.ram[0x123] = 0;
+        let clock = host.cpu.clock();
+        host.cpu.memory_mut().ram[0x123] = 0;
         host.frame();
         seen.borrow_mut().function_keys.push(4);
         host.frame();
         assert_eq!(host.notice.as_ref().unwrap().0, "State loaded");
         assert_eq!(
-            (host.cpu.memory.ram[0x123], host.cpu.clock),
+            (host.cpu.memory_mut().ram[0x123], host.cpu.clock()),
             (0x5A, clock),
             "not as it was saved"
         );
         assert_eq!(
-            host.cpu.memory.cartridge.prg_rom.len(),
+            host.cpu.memory_mut().cartridge.prg_rom.len(),
             0x4000,
             "its ROM not kept"
         );
@@ -333,7 +334,7 @@ mod tests {
             "its overscan not kept"
         );
         assert!(
-            host.cpu.memory.title().ends_with("Test"),
+            host.cpu.memory().title().ends_with("Test"),
             "its name not kept"
         );
         std::fs::remove_file(&state).unwrap();
@@ -371,29 +372,29 @@ mod tests {
         seen.borrow_mut().gamepad.start = true;
         seen.borrow_mut().gamepad_2.a = true;
         host.frame();
-        assert!(host.cpu.memory.gamepad.start, "the gamepad not given");
+        assert!(host.cpu.memory_mut().gamepad.start, "the gamepad not given");
         assert!(
-            host.cpu.memory.gamepad_2.a && !host.cpu.memory.gamepad_2.start,
+            host.cpu.memory_mut().gamepad_2.a && !host.cpu.memory_mut().gamepad_2.start,
             "the second gamepad not given"
         );
 
         seen.borrow_mut().reset = true;
         host.frame();
-        let pc = host.cpu.pc;
+        let pc = host.cpu.pc();
         host.frame();
-        assert_eq!(host.cpu.pc, pc, "the CPU ran, Reset held");
+        assert_eq!(host.cpu.pc(), pc, "the CPU ran, Reset held");
         seen.borrow_mut().reset = false;
         host.frame();
         host.frame();
-        assert_ne!(host.cpu.pc, pc, "the CPU not started again");
+        assert_ne!(host.cpu.pc(), pc, "the CPU not started again");
     }
 
     #[test]
     fn closed_it_saves_what_the_machine_keeps_and_stops() {
         let (mut host, seen, _) = host("closed");
         let file = std::env::temp_dir().join(format!("cpu_emu_{}_host.srm", std::process::id()));
-        host.cpu.memory.battery_file = Some(file.clone());
-        host.cpu.memory.cartridge.cpu_write(0x6000, 0x77, 0);
+        host.cpu.memory_mut().battery_file = Some(file.clone());
+        host.cpu.memory_mut().cartridge.cpu_write(0x6000, 0x77, 0);
         assert!(host.frame(), "closed");
         assert!(!file.exists(), "saved before a second was up");
         seen.borrow_mut().closed = true;
@@ -414,12 +415,12 @@ mod tests {
         first.resume();
         assert!(first.notice.is_none(), "resumed with nothing to resume");
         first.frame();
-        first.cpu.memory.ram[0x123] = 0x45;
+        first.cpu.memory_mut().ram[0x123] = 0x45;
         first.keep_for_resuming();
         assert!(!state.exists(), "F2's state written");
         let (mut again, _, _) = host("resume");
         again.resume();
-        assert_eq!(again.cpu.memory.ram[0x123], 0x45, "not where it was");
+        assert_eq!(again.cpu.memory_mut().ram[0x123], 0x45, "not where it was");
         assert_eq!(
             again.notice.as_ref().map(|(text, _)| text.as_str()),
             Some("Resumed")
@@ -433,15 +434,20 @@ mod tests {
         let (mut started, _, state) = host("unresumable");
         let resume = state.with_extension("resume");
         std::fs::write(&resume, b"not a state").unwrap();
-        started.cpu.memory.ram[0x123] = 0x45;
+        started.cpu.memory_mut().ram[0x123] = 0x45;
         started.resume();
-        assert_eq!(started.cpu.memory.ram[0x123], 0x45);
+        assert_eq!(started.cpu.memory_mut().ram[0x123], 0x45);
         assert!(started.notice.is_none(), "said it resumed");
         std::fs::remove_file(&resume).unwrap();
     }
 
     /// Frames with the first gamepad as `pad` has it.
-    fn frames_with(host: &mut Host<Nes>, seen: &Rc<RefCell<Seen>>, pad: Gamepad, frames: usize) {
+    fn frames_with(
+        host: &mut Host<Mos6502<Nes>>,
+        seen: &Rc<RefCell<Seen>>,
+        pad: Gamepad,
+        frames: usize,
+    ) {
         for _ in 0..frames {
             seen.borrow_mut().gamepad = pad;
             host.frame();
@@ -490,16 +496,16 @@ mod tests {
         let (mut host, seen, _) = host("menu");
         frames_with(&mut host, &seen, NONE, 2);
         frames_with(&mut host, &seen, SELECT_START, 5);
-        assert_eq!(host.cpu.memory.gamepad, NONE, "the game saw them");
+        assert_eq!(host.cpu.memory_mut().gamepad, NONE, "the game saw them");
         frames_with(&mut host, &seen, NONE, 1);
-        let paused = host.cpu.clock;
+        let paused = host.cpu.clock();
         frames_with(&mut host, &seen, NONE, 3);
-        assert_eq!(host.cpu.clock, paused, "the game went on under the menu");
+        assert_eq!(host.cpu.clock(), paused, "the game went on under the menu");
         assert!(seen.borrow().pictures >= 10, "nothing shown while it's up");
         // Menu back goes back to it.
         frames_with(&mut host, &seen, Gamepad { back: true, ..NONE }, 1);
         frames_with(&mut host, &seen, NONE, 2);
-        assert!(host.cpu.clock > paused, "still paused");
+        assert!(host.cpu.clock() > paused, "still paused");
     }
 
     #[test]
@@ -507,9 +513,9 @@ mod tests {
         let (mut host, seen, _) = host("held");
         frames_with(&mut host, &seen, SELECT_START, 60);
         frames_with(&mut host, &seen, NONE, 2);
-        let running = host.cpu.clock;
+        let running = host.cpu.clock();
         frames_with(&mut host, &seen, NONE, 1);
-        assert!(host.cpu.clock > running, "a long hold opened the menu");
+        assert!(host.cpu.clock() > running, "a long hold opened the menu");
         frames_with(
             &mut host,
             &seen,
@@ -519,11 +525,15 @@ mod tests {
             },
             1,
         );
-        assert!(host.cpu.memory.gamepad.start, "Start alone held back");
+        assert!(host.cpu.memory_mut().gamepad.start, "Start alone held back");
         // Joined by Select, it's let go of, as far as the game knows, until
         // both are.
         frames_with(&mut host, &seen, SELECT_START, 1);
-        assert_eq!(host.cpu.memory.gamepad, NONE, "the game saw them together");
+        assert_eq!(
+            host.cpu.memory_mut().gamepad,
+            NONE,
+            "the game saw them together"
+        );
         frames_with(
             &mut host,
             &seen,
@@ -534,7 +544,7 @@ mod tests {
             1,
         );
         assert!(
-            !host.cpu.memory.gamepad.start,
+            !host.cpu.memory_mut().gamepad.start,
             "Start given again before it was let go"
         );
     }
@@ -605,15 +615,15 @@ mod tests {
         host.frame();
         let after = seen.borrow().controls.clone().unwrap();
         assert_eq!(after, Controls::default());
-        let running = host.cpu.clock;
+        let running = host.cpu.clock();
         host.frame();
-        assert!(host.cpu.clock > running, "still changing them");
+        assert!(host.cpu.clock() > running, "still changing them");
     }
 
     #[test]
     fn it_runs_to_the_cpus_clock_until_its_closed() {
         let (mut host, seen, _) = host("clock");
-        host.cpu.clock_hz = crate::machines::nes::CLOCK_HZ;
+        host.cpu.set_clock_hz(crate::machines::nes::CLOCK_HZ);
         seen.borrow_mut().close_after = Some(30);
         let start = std::time::Instant::now();
         host.run();
@@ -627,8 +637,11 @@ mod tests {
     #[test]
     fn a_machine_that_takes_the_keys_has_all_of_them_not_what_they_type() {
         use crate::machines::x16::X16;
-        let mut cpu = CPU::with_bus(X16::new(&[0xEA; 0x4000]).unwrap());
-        cpu.variant = Variant::Wdc65C02;
+        let mut cpu = Mos6502::with_bus(
+            X16::new(&[0xEA; 0x4000]).unwrap(),
+            Variant::Wdc65C02,
+            DEFAULT_CLOCK_HZ,
+        );
         cpu.reset();
         let seen = Rc::new(RefCell::new(Seen::default()));
         let state =
@@ -644,7 +657,7 @@ mod tests {
             (a, false),
         ];
         host.frame();
-        let keys: Vec<u8> = host.cpu.memory.i2c.smc.keys.iter().copied().collect();
+        let keys: Vec<u8> = host.cpu.memory_mut().i2c.smc.keys.iter().copied().collect();
         assert_eq!(
             keys,
             [31, 113, 116, 31 | 0x80],
@@ -655,20 +668,23 @@ mod tests {
     #[test]
     fn the_display_is_told_of_a_mouse_as_a_program_turns_it_on_and_off() {
         use crate::machines::x16::X16;
-        let mut cpu = CPU::with_bus(X16::new(&[0xEA; 0x4000]).unwrap());
-        cpu.variant = Variant::Wdc65C02;
+        let mut cpu = Mos6502::with_bus(
+            X16::new(&[0xEA; 0x4000]).unwrap(),
+            Variant::Wdc65C02,
+            DEFAULT_CLOCK_HZ,
+        );
         cpu.reset();
-        cpu.memory.i2c.smc.set_default_read(0x41);
+        cpu.memory_mut().i2c.smc.set_default_read(0x41);
         let seen = Rc::new(RefCell::new(Seen::default()));
         let state =
             std::env::temp_dir().join(format!("cpu_emu_{}_host_mouse.state", std::process::id()));
         let window = Window(seen.clone(), Controls::default());
         let mut host = Host::new(cpu, Box::new(window), state);
         host.frame();
-        host.cpu.memory.i2c.smc.set_default_read(0x43);
+        host.cpu.memory_mut().i2c.smc.set_default_read(0x43);
         host.frame();
         host.frame();
-        host.cpu.memory.i2c.smc.set_default_read(0x41);
+        host.cpu.memory_mut().i2c.smc.set_default_read(0x41);
         host.frame();
         assert_eq!(
             seen.borrow().mouse,
@@ -680,8 +696,11 @@ mod tests {
     #[test]
     fn the_keyboard_is_the_menus_while_its_up_not_the_machines() {
         use crate::machines::x16::X16;
-        let mut cpu = CPU::with_bus(X16::new(&[0xEA; 0x4000]).unwrap());
-        cpu.variant = Variant::Wdc65C02;
+        let mut cpu = Mos6502::with_bus(
+            X16::new(&[0xEA; 0x4000]).unwrap(),
+            Variant::Wdc65C02,
+            DEFAULT_CLOCK_HZ,
+        );
         cpu.reset();
         let seen = Rc::new(RefCell::new(Seen::default()));
         let state = std::env::temp_dir().join(format!(
@@ -710,17 +729,17 @@ mod tests {
     fn held_still_the_machine_stands_still_and_goes_on_after() {
         let (mut host, seen, _) = host("held_still");
         host.frame();
-        let ran = host.cpu.clock;
+        let ran = host.cpu.clock();
         assert!(ran > 0, "not running");
         seen.borrow_mut().still = true;
         let shown = seen.borrow().pictures;
         host.frame();
         host.frame();
-        assert_eq!(host.cpu.clock, ran, "it ran, held still");
+        assert_eq!(host.cpu.clock(), ran, "it ran, held still");
         assert_eq!(seen.borrow().pictures, shown + 2, "its picture not kept");
         seen.borrow_mut().still = false;
         host.frame();
-        assert!(host.cpu.clock > ran, "not going again");
+        assert!(host.cpu.clock() > ran, "not going again");
     }
 
     #[test]
@@ -730,7 +749,8 @@ mod tests {
         seen.borrow_mut().touched = SELECT_START;
         frames_with(&mut host, &seen, NONE, 5);
         assert_eq!(
-            host.cpu.memory.gamepad, SELECT_START,
+            host.cpu.memory_mut().gamepad,
+            SELECT_START,
             "the game didn't see them"
         );
         seen.borrow_mut().touched = NONE;

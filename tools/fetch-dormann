@@ -4,9 +4,9 @@
 # CPU: the functional test and the 65C02 extended opcodes test, prebuilt
 # (that set for the WDC 65C02: the bit instructions tested, WAI and STP
 # not); and the decimal test, from its AS65 source, converted for ca65 and
-# assembled with cc65, twice: for the 6502 with its own settings (the
+# assembled with cc65, three times: for the 6502 with its own settings (the
 # result and carry checked), and for the 65C02 (cputype 1), N, V and Z
-# checked as well.
+# checked as well; and for the 65C816 (cputype 2), its flags checked too.
 set -e
 cd "$(dirname "$0")/.."
 mkdir -p target/dormann
@@ -20,6 +20,8 @@ done
 
 # The 65C02's: its type, every flag checked.
 sed -e 's/^cputype = 0 /cputype = 1 /' -e 's/^\(chk_[nvz] *\)= 0/\1= 1/' 6502_decimal_test.a65 > 65C02_decimal_test.a65
+# The 65C816's (cputype 2), every flag checked as well.
+sed -e 's/^cputype = 0 /cputype = 2 /' -e 's/^\(chk_[nvz] *\)= 0/\1= 1/' 6502_decimal_test.a65 > 65816_decimal_test.a65
 
 cat > decimal.cfg <<'CFG'
 MEMORY { RAM: start = $0200, size = $7E00, file = %O; }
@@ -35,7 +37,7 @@ for home in "$CC65_HOME" "$HOME/cc65"; do
     fi
 done
 
-for test in 6502_decimal_test 65C02_decimal_test; do
+for test in 6502_decimal_test 65C02_decimal_test 65816_decimal_test; do
 # AS65 to ca65: dotted directives, labels without colons, the zero page
 # variables as addresses, the end a jump to itself at `done`.
 python3 - $test.a65 $test.s <<'PY'

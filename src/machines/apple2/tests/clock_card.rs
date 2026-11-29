@@ -6,8 +6,12 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::DEFAULT_CLOCK_HZ;
+    use crate::cpu::FULL_SPEED;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::{Registers, Variant};
     use crate::host::clock::DateTime;
     use crate::machines::apple2::clock_card::{ClockCard, FIRMWARE};
     use crate::machines::apple2::disk_image::Disk;
@@ -56,23 +60,29 @@ mod tests {
     fn its_firmware_reads_the_time_into_the_input_buffer() {
         let mut apple = Apple2::new(vec![0xEA; 0x3000]);
         apple.clock = Some(card(HALLOWEEN));
-        let mut cpu = CPU::with_bus(apple);
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, DEFAULT_CLOCK_HZ);
         // Called at $C108, X its $Cn, as ProDOS calls it; back to $1000.
-        cpu.sp = 0xFF;
+        cpu.set_registers(Registers {
+            sp: 0xFF,
+            ..cpu.registers()
+        });
         cpu.push_word(0x0FFF);
-        cpu.x = 0xC1;
-        cpu.pc = 0xC108;
-        while cpu.pc != 0x1000 && cpu.clock < 10_000 {
+        cpu.set_registers(Registers {
+            x: 0xC1,
+            pc: 0xC108,
+            ..cpu.registers()
+        });
+        while cpu.pc() != 0x1000 && cpu.clock() < 10_000 {
             cpu.execute(1);
         }
-        assert_eq!(cpu.pc, 0x1000, "not back");
-        let text: Vec<u8> = cpu.memory.ram[0x0200..0x0212]
+        assert_eq!(cpu.pc(), 0x1000, "not back");
+        let text: Vec<u8> = cpu.memory_mut().ram[0x0200..0x0212]
             .iter()
             .map(|byte| byte & 0x7F)
             .collect();
         assert_eq!(&text, b"10,06,31,14,30,05\r", "the input buffer");
         assert!(
-            cpu.memory.ram[0x0200..0x0212]
+            cpu.memory_mut().ram[0x0200..0x0212]
                 .iter()
                 .all(|byte| byte & 0x80 != 0),
             "bit 7 not set"
@@ -109,36 +119,42 @@ mod tests {
             apple.language_card = Some(LanguageCard::new());
             apple.disk2 = Some(drive);
             apple.clock = Some(card(time));
-            let mut cpu = CPU::with_bus(apple);
-            cpu.clock_hz = u32::MAX; // as fast as it goes
+            let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
             cpu.reset();
             while !cpu
-                .memory
+                .memory()
                 .text()
                 .iter()
                 .any(|line| line.contains("PRODOS 8"))
-                && cpu.clock < 10 * CLOCK_HZ
+                && cpu.clock() < 10 * CLOCK_HZ
             {
                 cpu.execute(100_000);
             }
             cpu.execute(CLOCK_HZ);
             assert_eq!(
-                cpu.memory.ram[0xBF06], 0x4C,
+                cpu.memory_mut().ram[0xBF06],
+                0x4C,
                 "ProDOS's clock call not a JMP: the card not found"
             );
 
             // Its driver, in the language card's bank 1, called through it.
-            cpu.memory.read(0xC08B);
-            cpu.memory.read(0xC08B);
-            cpu.sp = 0xF0;
+            cpu.memory_mut().read(0xC08B);
+            cpu.memory_mut().read(0xC08B);
+            cpu.set_registers(Registers {
+                sp: 0xF0,
+                ..cpu.registers()
+            });
             cpu.push_word(0x0FFF);
-            cpu.pc = 0xBF06;
-            let until = cpu.clock + 100_000;
-            while cpu.pc != 0x1000 && cpu.clock < until {
+            cpu.set_registers(Registers {
+                pc: 0xBF06,
+                ..cpu.registers()
+            });
+            let until = cpu.clock() + 100_000;
+            while cpu.pc() != 0x1000 && cpu.clock() < until {
                 cpu.execute(1);
             }
-            assert_eq!(cpu.pc, 0x1000, "the driver not back");
-            let ram = &cpu.memory.ram;
+            assert_eq!(cpu.pc(), 0x1000, "the driver not back");
+            let ram = &cpu.memory().ram;
             let date = u16::from_le_bytes([ram[0xBF90], ram[0xBF91]]);
             let (year, month, day) = (date >> 9, (date >> 5) & 0x0F, date & 0x1F);
             assert_eq!(

@@ -35,8 +35,9 @@ mod tests {
 /// WSYNC through the CPU: its next read waits for the line's end.
 #[cfg(test)]
 mod wsync {
-    use crate::cpu::CPU;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::{Mos6502, Variant};
+    use crate::cpu::{Cpu, DEFAULT_CLOCK_HZ};
     use crate::machines::atari2600::Atari2600;
     use crate::machines::atari2600::cartridge::Cartridge;
     use crate::machines::region::Region;
@@ -74,13 +75,17 @@ mod wsync {
         rom[0xFFC..].copy_from_slice(&[0x00, 0xF0, 0x00, 0xF0]);
         let cartridge = Cartridge::new(&rom, None, 1_193_182).unwrap();
         let atari = Atari2600::new(cartridge, Region::Ntsc, Region::Ntsc);
-        let mut cpu = CPU::with_bus(Watched {
-            atari,
-            writes: Vec::new(),
-        });
+        let mut cpu = Mos6502::with_bus(
+            Watched {
+                atari,
+                writes: Vec::new(),
+            },
+            Variant::Nmos6502,
+            DEFAULT_CLOCK_HZ,
+        );
         cpu.reset();
         cpu.execute(76 * 5);
-        let writes = &cpu.memory.writes;
+        let writes = &cpu.memory().writes;
         assert!(writes.len() >= 4);
         for pair in writes.windows(2) {
             assert_eq!(pair[1].0 - pair[0].0, 76, "a line apart");

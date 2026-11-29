@@ -12,7 +12,7 @@
 //! `Host::frame` is a frame, for whatever calls it a frame at a time;
 //! `Host::run` calls it, keeping the machine to its clock.
 
-use crate::cpu::CPU;
+use crate::cpu::Cpu;
 use crate::host::clock;
 use crate::host::controls::{ACTIONS, Action, BUTTONS, Controls, REMOTE_OK, is_stick, name};
 use crate::host::display::{COPY_KEY, Display, Gamepad, Key, PASTE_KEY};
@@ -22,6 +22,8 @@ use crate::host::notice;
 use crate::host::save_state;
 use crate::host::saves;
 use crate::host::stats::Stats;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -171,10 +173,11 @@ const REWIND_NOTICE: &str = "Rewind";
 /// saves, which it leaves alone.
 pub static RESUME: AtomicBool = AtomicBool::new(false);
 
-pub struct Host<M: Machine> {
+/// A machine run: its CPU (`Cpu`), wired to it.
+pub struct Host<C: Cpu<Bus: Machine>> {
     /// Whether the machine has a mouse, as the display was last told.
     has_mouse: bool,
-    pub cpu: CPU<M>,
+    pub cpu: C,
     display: Box<dyn Display>,
     /// Where its save state is kept.
     state: PathBuf,
@@ -217,17 +220,18 @@ pub struct Host<M: Machine> {
     resetting: u32,
 }
 
-impl<M: Machine> Host<M> {
-    pub fn new(mut cpu: CPU<M>, mut display: Box<dyn Display>, state: PathBuf) -> Self {
+impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
+    pub fn new(mut cpu: C, mut display: Box<dyn Display>, state: PathBuf) -> Self {
         if !display.text_only() {
-            cpu.memory.sound_on();
+            cpu.memory_mut().sound_on();
         }
-        display.aiming(cpu.memory.aimed_at());
-        let has_mouse = cpu.memory.has_mouse();
+        display.aiming(cpu.memory_mut().aimed_at());
+        let has_mouse = cpu.memory_mut().has_mouse();
         display.mouse(has_mouse);
-        display.raw_keys(cpu.memory.raw_keys());
-        display.snes_pads(cpu.memory.snes_pads());
-        let moments = (REWIND.load(Ordering::Relaxed) && cpu.memory.rewinds()).then(VecDeque::new);
+        display.raw_keys(cpu.memory_mut().raw_keys());
+        display.snes_pads(cpu.memory_mut().snes_pads());
+        let moments =
+            (REWIND.load(Ordering::Relaxed) && cpu.memory_mut().rewinds()).then(VecDeque::new);
         Host {
             has_mouse,
             cpu,
@@ -313,7 +317,7 @@ impl<M: Machine> Host<M> {
     /// and down the list by a gamepad or the keys, A or Return to choose,
     /// B or Escape to cancel; an action chosen, the next press bound to it.
     fn changing_frame(&mut self) -> bool {
-        self.cycles += (self.cpu.clock_hz / FRAMES_A_SECOND) as u64;
+        self.cycles += (self.cpu.clock_hz() / FRAMES_A_SECOND) as u64;
         self.show();
         let mut done = None;
         while let Some(key) = self.display.function_key() {
@@ -455,12 +459,12 @@ impl<M: Machine> Host<M> {
         let mut items = vec![Item::Resume, Item::Save, Item::Load];
         items.extend(
             self.cpu
-                .memory
+                .memory_mut()
                 .menu()
                 .into_iter()
                 .map(|(name, key)| Item::Machine(name, key)),
         );
-        if self.cpu.memory.keyboard() && self.display.clipboard() {
+        if self.cpu.memory_mut().keyboard() && self.display.clipboard() {
             items.extend([Item::Paste, Item::Copy]);
         }
         items.push(Item::Reset);
@@ -504,10 +508,10 @@ impl<M: Machine> Host<M> {
     /// game hold it: the machine stands still, its picture kept, and the
     /// time it would have taken let go, for it not to rush after.
     fn still_frame(&mut self) -> bool {
-        self.cycles += (self.cpu.clock_hz / FRAMES_A_SECOND) as u64;
+        self.cycles += (self.cpu.clock_hz() / FRAMES_A_SECOND) as u64;
         self.show();
         if self.display.closed() {
-            self.cpu.memory.keep_saved(true);
+            self.cpu.memory_mut().keep_saved(true);
             files::all_saved();
             return false;
         }
@@ -515,7 +519,7 @@ impl<M: Machine> Host<M> {
     }
 
     fn menu_frame(&mut self) -> bool {
-        self.cycles += (self.cpu.clock_hz / FRAMES_A_SECOND) as u64;
+        self.cycles += (self.cpu.clock_hz() / FRAMES_A_SECOND) as u64;
         self.show();
         let Some(menu) = &mut self.menu else {
             return true;
@@ -534,7 +538,7 @@ impl<M: Machine> Host<M> {
         // Keys let go meanwhile, let go for the machine too.
         while let Some((key, down)) = self.display.key_change() {
             if !down {
-                self.cpu.memory.key_change(key, false);
+                self.cpu.memory_mut().key_change(key, false);
             }
         }
         while let Some(key) = self.display.key() {
@@ -559,7 +563,7 @@ impl<M: Machine> Host<M> {
         let item = menu.items[menu.at];
         if back || choose {
             self.menu = None;
-            self.display.raw_keys(self.cpu.memory.raw_keys());
+            self.display.raw_keys(self.cpu.memory_mut().raw_keys());
         }
         if choose && !back {
             match item {
@@ -567,7 +571,7 @@ impl<M: Machine> Host<M> {
                 Item::Save => self.save_state(),
                 Item::Load => self.load_state(),
                 Item::Machine(_, key) => {
-                    if let Some(text) = self.cpu.memory.function_key(key) {
+                    if let Some(text) = self.cpu.memory_mut().function_key(key) {
                         self.say(text);
                     }
                 }
@@ -579,7 +583,7 @@ impl<M: Machine> Host<M> {
             }
         }
         if self.display.closed() {
-            self.cpu.memory.keep_saved(true);
+            self.cpu.memory_mut().keep_saved(true);
             files::all_saved();
             return false;
         }
@@ -613,7 +617,7 @@ impl<M: Machine> Host<M> {
         }
         let refresh = self.display.refresh_rate()?;
         let cycles = self.stats.cycles_per_frame;
-        let rate = self.cpu.clock_hz as f64 / cycles as f64;
+        let rate = self.cpu.clock_hz() as f64 / cycles as f64;
         (cycles > 0 && (rate - refresh).abs() < IN_STEP).then_some(refresh)
     }
 
@@ -650,7 +654,7 @@ impl<M: Machine> Host<M> {
         }
         let began = clock::seconds();
         let rewinding = self.rewind();
-        let before = self.cpu.clock;
+        let before = self.cpu.clock();
         let fast = !rewinding && self.display.fast_forward();
         self.fast = if fast { self.fast + 1 } else { 0 };
         // Their notices for as long as they're held, and no longer.
@@ -675,16 +679,16 @@ impl<M: Machine> Host<M> {
         let unseen = fast && !self.fast.is_multiple_of(FAST);
         let leave_out =
             unseen || self.late && !self.left_out && self.notice.is_none() && !self.debug;
-        self.left_out = self.cpu.memory.leave_out_picture(leave_out);
+        self.left_out = self.cpu.memory_mut().leave_out_picture(leave_out);
         self.cpu.run_frame();
         self.watch_light();
         // A mouse only while the machine has one on: the display told.
-        let has_mouse = self.cpu.memory.has_mouse();
+        let has_mouse = self.cpu.memory_mut().has_mouse();
         if has_mouse != self.has_mouse {
             self.has_mouse = has_mouse;
             self.display.mouse(has_mouse);
         }
-        let cycles = self.cpu.clock.wrapping_sub(before) as u64;
+        let cycles = self.cpu.clock().wrapping_sub(before) as u64;
         self.cycles += if fast { cycles / FAST } else { cycles };
         if !rewinding {
             self.keep_moment();
@@ -695,7 +699,7 @@ impl<M: Machine> Host<M> {
         } else {
             self.show();
         }
-        let machine = &mut self.cpu.memory;
+        let machine = self.cpu.memory_mut();
         if !fast && !rewinding {
             self.display.play(machine.sound());
         }
@@ -709,14 +713,14 @@ impl<M: Machine> Host<M> {
         // A machine that takes the keyboard's keys has them, not what they
         // type: all of them, F1 to F12 too (the display keeps the host's
         // own, behind Ctrl+Shift then, out of them).
-        let raw = self.cpu.memory.raw_keys();
+        let raw = self.cpu.memory_mut().raw_keys();
         while let Some(key) = self.display.key() {
             if !raw {
-                self.cpu.memory.key(key);
+                self.cpu.memory_mut().key(key);
             }
         }
         while let Some((key, down)) = self.display.key_change() {
-            self.cpu.memory.key_change(key, down);
+            self.cpu.memory_mut().key_change(key, down);
         }
         self.frames = self.frames.wrapping_add(1);
         let mut gamepad = self.display.gamepad().turbo(self.frames);
@@ -724,7 +728,7 @@ impl<M: Machine> Host<M> {
         if self.menu_asked(asking, &mut gamepad) && !self.display.text_only() {
             self.open_menu();
         }
-        self.cpu.memory.input(Input {
+        self.cpu.memory_mut().input(Input {
             joystick: self.display.joystick(),
             gamepad,
             gamepad_2: self.display.gamepad_2().turbo(self.frames),
@@ -741,22 +745,22 @@ impl<M: Machine> Host<M> {
                 PASTE_KEY => self.paste(),
                 COPY_KEY => self.copy(),
                 _ => {
-                    if let Some(text) = self.cpu.memory.function_key(key) {
+                    if let Some(text) = self.cpu.memory_mut().function_key(key) {
                         self.say(text);
                     }
                 }
             }
         }
         self.cpu
-            .memory
+            .memory_mut()
             .reset_button(self.display.reset_held() || self.resetting > 0);
         self.resetting = self.resetting.saturating_sub(1);
-        self.cpu.memory.keep_saved(false);
+        self.cpu.memory_mut().keep_saved(false);
         let now = clock::seconds();
         let waited = self.display.waited();
         self.stats.frame(now, cycles, now - began - waited);
         if self.display.closed() {
-            self.cpu.memory.keep_saved(true);
+            self.cpu.memory_mut().keep_saved(true);
             files::all_saved();
             return false;
         }
@@ -840,7 +844,7 @@ impl<M: Machine> Host<M> {
                 }
                 continue;
             }
-            let due_ns = (self.cycles - base) as u128 * 1_000_000_000 / self.cpu.clock_hz as u128;
+            let due_ns = (self.cycles - base) as u128 * 1_000_000_000 / self.cpu.clock_hz() as u128;
             let due = Duration::from_nanos(due_ns as u64);
             if elapsed > due + HELD_UP {
                 (start, base) = (Instant::now(), self.cycles);
@@ -893,21 +897,13 @@ impl<M: Machine> Host<M> {
     /// The debug panel's lines: how it's going, the CPU's, the machine's.
     fn debug_lines(&self) -> Vec<String> {
         let cpu = &self.cpu;
-        let mut lines = self.stats.lines(cpu.clock_hz);
+        let mut lines = self.stats.lines(cpu.clock_hz());
         lines.push(match self.in_step {
             Some(refresh) => format!("VSYNC ON {refresh:.0} HZ"),
             None => "VSYNC OFF".to_string(),
         });
-        lines.push(format!(
-            "PC {:04X} A{:02X} X{:02X} Y{:02X} S{:02X} P{:02X}",
-            cpu.pc,
-            cpu.a,
-            cpu.x,
-            cpu.y,
-            cpu.sp,
-            cpu.status.to_byte()
-        ));
-        lines.extend(cpu.memory.debug());
+        lines.push(cpu.register_line());
+        lines.extend(cpu.memory().debug());
         lines
     }
 
@@ -915,7 +911,7 @@ impl<M: Machine> Host<M> {
     /// notice and the debug panel over it, if they're on.
     fn show(&mut self) {
         if self.display.text_only() {
-            if let Some(text) = self.cpu.memory.text_screen() {
+            if let Some(text) = self.cpu.memory_mut().text_screen() {
                 self.display.text(&text);
             }
             return;
@@ -924,7 +920,7 @@ impl<M: Machine> Host<M> {
         let lines = changing
             .or_else(|| self.menu_lines())
             .or_else(|| self.debug.then(|| self.debug_lines()));
-        let picture = self.cpu.memory.picture();
+        let picture = self.cpu.memory_mut().picture();
         if self.notice.is_none() && lines.is_none() && self.light == 0 {
             self.display
                 .show(picture.pixels, picture.width, picture.height);
@@ -954,7 +950,7 @@ impl<M: Machine> Host<M> {
     /// The drive's light, as the frame just run left it: lit again if
     /// it's busy, or going out once it's been lit its frames.
     fn watch_light(&mut self) {
-        let busy = self.cpu.memory.light();
+        let busy = self.cpu.memory_mut().light();
         if !DRIVE_LIGHT.load(Ordering::Relaxed) {
             return;
         }
@@ -973,12 +969,12 @@ impl<M: Machine> Host<M> {
     /// What's on the clipboard typed on the machine's keyboard, if it has
     /// one: a key at a time, as it takes them.
     fn paste(&mut self) {
-        if !self.cpu.memory.keyboard() {
+        if !self.cpu.memory_mut().keyboard() {
             return;
         }
         match self.display.clipboard_text() {
             Some(text) if !text.is_empty() => {
-                self.cpu.memory.type_text(&text);
+                self.cpu.memory_mut().type_text(&text);
                 self.say("Pasting");
             }
             _ => self.say("Nothing to paste"),
@@ -988,10 +984,10 @@ impl<M: Machine> Host<M> {
     /// The text on the machine's screen copied, if it has a keyboard and so
     /// text to copy.
     fn copy(&mut self) {
-        if !self.cpu.memory.keyboard() {
+        if !self.cpu.memory_mut().keyboard() {
             return;
         }
-        match self.cpu.memory.screen_text() {
+        match self.cpu.memory_mut().screen_text() {
             Some(text) if !text.is_empty() => {
                 self.display.copy_text(&text);
                 self.say("Screen copied");

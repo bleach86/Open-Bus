@@ -6,8 +6,10 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::cpu::Cpu;
+    use crate::cpu::DEFAULT_CLOCK_HZ;
     use crate::cpu::bus::Bus;
-    use crate::cpu::{CPU, Variant};
+    use crate::cpu::mos6502::{Mos6502, Variant};
     use crate::host::display::Gamepad;
     use crate::host::machine::{Input, Machine};
     use crate::machines::atari7800::cartridge::{Cartridge, Kind};
@@ -28,44 +30,46 @@ mod tests {
     const READING_RAM: u8 = 3;
 
     /// A console with `rom`, a 16K cartridge at $C000, reset.
-    fn console_of(rom: &[u8]) -> CPU<Atari7800> {
+    fn console_of(rom: &[u8]) -> Mos6502<Atari7800> {
         let cartridge = Cartridge::new(rom, Kind::Plain, None).unwrap();
-        let mut cpu = CPU::with_bus(Atari7800::new(cartridge, Region::Ntsc));
-        cpu.variant = Variant::Nmos6502;
-        cpu.clock_hz = NTSC_CLOCK_HZ;
+        let mut cpu = Mos6502::with_bus(
+            Atari7800::new(cartridge, Region::Ntsc),
+            Variant::Nmos6502,
+            NTSC_CLOCK_HZ,
+        );
         cpu.reset();
         cpu
     }
 
     /// A console with the test's cartridge, to run `program`, its MARIA as
     /// `set_up` sets it; if it's been built.
-    fn console(program: u8, set_up: impl FnOnce(&mut Atari7800)) -> Option<CPU<Atari7800>> {
+    fn console(program: u8, set_up: impl FnOnce(&mut Atari7800)) -> Option<Mos6502<Atari7800>> {
         let rom = Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/atari7800_test.bin");
         let Ok(rom) = std::fs::read(rom) else {
             eprintln!("atari7800 test: no program; run make -C roms");
             return None;
         };
         let mut cpu = console_of(&rom);
-        cpu.memory.write(0x2600, program);
-        set_up(&mut cpu.memory);
+        cpu.memory_mut().write(0x2600, program);
+        set_up(cpu.memory_mut());
         cpu.reset();
         Some(cpu)
     }
 
     /// The count at $2400, 16 bits.
-    fn count(cpu: &mut CPU<Atari7800>) -> u32 {
-        cpu.memory.read(0x2400) as u32 | (cpu.memory.read(0x2401) as u32) << 8
+    fn count(cpu: &mut Mos6502<Atari7800>) -> u32 {
+        cpu.memory_mut().read(0x2400) as u32 | (cpu.memory_mut().read(0x2401) as u32) << 8
     }
 
     /// The count a frame, and the CPU's cycles a frame, over 10 after one.
-    fn a_frames(cpu: &mut CPU<Atari7800>) -> (u32, f64) {
+    fn a_frames(cpu: &mut Mos6502<Atari7800>) -> (u32, f64) {
         cpu.run_frame();
-        let (count_from, clock_from) = (count(cpu), cpu.clock);
+        let (count_from, clock_from) = (count(cpu), cpu.clock());
         for _ in 0..10 {
             cpu.run_frame();
         }
         let counted = (count(cpu) - count_from) / 10;
-        (counted, cpu.clock.wrapping_sub(clock_from) as f64 / 10.0)
+        (counted, cpu.clock().wrapping_sub(clock_from) as f64 / 10.0)
     }
 
     /// MARIA on, its DLL at $1800: `zones`, each 3 bytes.
@@ -81,7 +85,7 @@ mod tests {
     #[test]
     fn its_ram_and_its_mirrors() {
         let mut cpu = console_of(&[0xEA; 0x4000]);
-        let atari = &mut cpu.memory;
+        let atari = cpu.memory_mut();
         atari.write(0x2040, 0x11);
         atari.write(0x0141, 0x22);
         atari.write(0x1800, 0x33);
@@ -96,7 +100,7 @@ mod tests {
     #[test]
     fn inptctrl_locks_and_the_tias_sound_is_written_once_maria_is_on() {
         let mut cpu = console_of(&[0xEA; 0x4000]);
-        let atari = &mut cpu.memory;
+        let atari = cpu.memory_mut();
         let quiet = atari.tia.channels.clone();
         // AUDV0, and INPTCTRL too while it's unlocked: MARIA off, unlocked.
         atari.write(0x19, 0x0E);
@@ -173,7 +177,7 @@ mod tests {
     #[test]
     fn mstat_says_whether_its_the_vertical_blank() {
         let mut cpu = console_of(&[0xEA; 0x4000]);
-        let atari = &mut cpu.memory;
+        let atari = cpu.memory_mut();
         let at_line = |atari: &mut Atari7800, line: u32| {
             while atari.line != line {
                 atari.tick();
@@ -189,7 +193,7 @@ mod tests {
     #[test]
     fn its_buttons_are_one_unless_swchb_drives_pin_6_low() {
         let mut cpu = console_of(&[0xEA; 0x4000]);
-        let atari = &mut cpu.memory;
+        let atari = cpu.memory_mut();
         let pad = Gamepad {
             a: true,
             ..Gamepad::default()
@@ -230,7 +234,7 @@ mod tests {
         for _ in 0..5 {
             cpu.run_frame();
         }
-        let interrupts = cpu.memory.read(0x2410);
+        let interrupts = cpu.memory_mut().read(0x2410);
         assert!((4..=5).contains(&interrupts), "{interrupts} in 5 frames");
     }
 
@@ -247,15 +251,19 @@ mod tests {
         for _ in 0..10 {
             cpu.run_frame();
         }
-        assert_eq!(cpu.memory.read(0x2410), 160, "DLIs in 10 frames");
+        assert_eq!(cpu.memory_mut().read(0x2410), 160, "DLIs in 10 frames");
     }
 
     #[test]
     fn a_cartridges_pokey_is_at_4000_0450_or_0800_as_its_put() {
         for (place, random) in [(0x4000, 0x400A), (0x0450, 0x045A), (0x0800, 0x0F0A)] {
             let cartridge = Cartridge::new(&[0xEA; 0x4000], Kind::Plain, Some(place)).unwrap();
-            let mut cpu = CPU::with_bus(Atari7800::new(cartridge, Region::Ntsc));
-            let atari = &mut cpu.memory;
+            let mut cpu = Mos6502::with_bus(
+                Atari7800::new(cartridge, Region::Ntsc),
+                Variant::Nmos6502,
+                DEFAULT_CLOCK_HZ,
+            );
+            let atari = cpu.memory_mut();
             atari.write(random | 0x0F, 0x03); // SKCTL: out of reset
             let first = atari.read(random);
             for _ in 0..100 {
@@ -265,14 +273,14 @@ mod tests {
         }
         // No POKEY: 48K of ROM there.
         let mut cpu = console_of(&[0xEA; 0xC000]);
-        assert_eq!(cpu.memory.read(0x400A), 0xEA, "no POKEY: the ROM");
+        assert_eq!(cpu.memory_mut().read(0x400A), 0xEA, "no POKEY: the ROM");
     }
 
     #[test]
     fn the_high_score_cartridge_has_its_ram_at_1000_and_its_rom_at_3000() {
         use crate::machines::atari7800::high_score::HighScore;
         let mut cpu = console_of(&[0xEA; 0x4000]);
-        let atari = &mut cpu.memory;
+        let atari = cpu.memory_mut();
         atari.write(0x1000, 0x42);
         assert_eq!(
             (atari.read(0x1000), atari.read(0x3000)),
@@ -298,11 +306,11 @@ mod tests {
     fn the_high_score_cartridge_stays_as_it_is_whatever_states_loaded() {
         use crate::machines::atari7800::high_score::HighScore;
         let mut running = console_of(&[0xEA; 0x4000]);
-        running.memory.high_score = Some(HighScore::new(vec![0; 0x1000]));
-        running.memory.write(0x1234, 0x56);
+        running.memory_mut().high_score = Some(HighScore::new(vec![0; 0x1000]));
+        running.memory_mut().write(0x1234, 0x56);
         let mut loaded = console_of(&[0xEA; 0x4000]);
-        loaded.memory.keep(&mut running.memory);
-        assert_eq!(loaded.memory.read(0x1234), 0x56);
+        loaded.memory_mut().keep(running.memory_mut());
+        assert_eq!(loaded.memory_mut().read(0x1234), 0x56);
     }
 
     #[test]
@@ -310,7 +318,7 @@ mod tests {
         use crate::host::display::Pointer;
         use crate::machines::atari7800::light_gun::LightGun;
         let mut cpu = console_of(&[0xEA; 0x4000]);
-        let atari = &mut cpu.memory;
+        let atari = cpu.memory_mut();
         atari.light_gun = Some(LightGun::new(0));
         let pulled = |pulled: bool| Input {
             pointer: Pointer {

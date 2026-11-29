@@ -9,7 +9,10 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::FULL_SPEED;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
     use crate::host::zip::crc32;
     use crate::machines::apple2::disk_image::{self, DOS_ORDER, Disk, TRANSLATE};
     use crate::machines::apple2::disk2::Disk2;
@@ -538,29 +541,28 @@ mod tests {
         };
         let mut apple = Apple2::new(rom);
         apple.disk2 = Some(card);
-        let mut cpu = CPU::with_bus(apple);
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
         cpu.reset();
-        let up = |cpu: &CPU<Apple2>| {
-            cpu.memory
+        let up = |cpu: &Mos6502<Apple2>| {
+            cpu.memory()
                 .text()
                 .iter()
                 .any(|line| line.contains("DOS VERSION 3.3"))
         };
-        while !up(&cpu) && cpu.clock < 8 * CLOCK_HZ {
+        while !up(&cpu) && cpu.clock() < 8 * CLOCK_HZ {
             cpu.execute(100_000);
         }
         assert!(up(&cpu), "DOS 3.3 not up in 8 seconds");
 
         cpu.execute(CLOCK_HZ); // to the prompt
         for &key in b"CATALOG\r" {
-            while cpu.memory.keyboard & 0x80 != 0 {
+            while cpu.memory_mut().keyboard & 0x80 != 0 {
                 cpu.execute(1_000);
             }
-            cpu.memory.press(key);
+            cpu.memory_mut().press(key);
         }
         cpu.execute(2 * CLOCK_HZ);
-        let text = cpu.memory.text();
+        let text = cpu.memory_mut().text();
         assert!(
             text.iter().any(|line| line.contains("DISK VOLUME 254")),
             "the catalog: {text:#?}"
@@ -588,23 +590,22 @@ mod tests {
         card.drives[0].disk = Some(Disk::from_woz(&woz).unwrap());
         let mut apple = Apple2::new(rom);
         apple.disk2 = Some(card);
-        let mut cpu = CPU::with_bus(apple);
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
         cpu.reset();
         // DOS 3.3 loads it a sector a turn: half a minute.
-        let menu = |cpu: &CPU<Apple2>| {
-            cpu.memory
+        let menu = |cpu: &Mos6502<Apple2>| {
+            cpu.memory()
                 .text()
                 .iter()
                 .any(|line| line.contains("CHOOSE A MODE (1 - 2)"))
         };
-        while !menu(&cpu) && cpu.clock < 45 * CLOCK_HZ {
+        while !menu(&cpu) && cpu.clock() < 45 * CLOCK_HZ {
             cpu.execute(100_000);
         }
         assert!(
             menu(&cpu),
             "not at its menu in 45 seconds: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
     }
 }

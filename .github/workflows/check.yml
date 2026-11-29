@@ -36,16 +36,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev cc65
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev cc65 mtools
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --release --all-targets -- -D warnings
       # Klaus Dormann's 6502 tests, which `cargo test dormann` runs once
-      # they're here. Tom Harte's are gigabytes, so they're left to a run by
-      # hand.
+      # they're here (and the 65C816's fail without). Tom Harte's are
+      # gigabytes, so they're left to a run by hand.
       - run: tools/fetch-dormann
+      # The X16's ROM, R49, its release checked by its SHA-256: the X16's
+      # tests run on it, the 65C816's failing without.
+      - run: tools/fetch-x16-rom
       - run: cargo test --release
 
   web:

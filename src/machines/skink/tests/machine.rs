@@ -5,15 +5,16 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::Mos6502;
     use crate::host::display::Key;
     use crate::host::machine::Machine;
     use crate::machines::skink::{self, CLOCK_HZ, COLOURS, Disk, PALETTE, SCREEN, Skink, WIDTH};
     use std::path::Path;
 
     /// Skink running the test's boot image, if it's been built.
-    fn running() -> Option<CPU<Skink>> {
+    fn running() -> Option<Mos6502<Skink>> {
         let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/skink_test.bin");
         if !image.exists() {
             eprintln!("skink test: no boot image; run make -C roms");
@@ -23,8 +24,8 @@ mod tests {
     }
 
     /// A 16-bit count at `addr`.
-    fn count(cpu: &mut CPU<Skink>, addr: u16) -> u32 {
-        cpu.memory.read(addr) as u32 | (cpu.memory.read(addr + 1) as u32) << 8
+    fn count(cpu: &mut Mos6502<Skink>, addr: u16) -> u32 {
+        cpu.memory_mut().read(addr) as u32 | (cpu.memory_mut().read(addr + 1) as u32) << 8
     }
 
     #[test]
@@ -78,7 +79,7 @@ mod tests {
         let Some(mut cpu) = running() else { return };
         cpu.execute(CLOCK_HZ);
         assert_eq!(count(&mut cpu, 0x0300), 60);
-        assert_eq!(cpu.memory.screen_text().unwrap(), "Skink test");
+        assert_eq!(cpu.memory_mut().screen_text().unwrap(), "Skink test");
     }
 
     #[test]
@@ -92,24 +93,24 @@ mod tests {
     fn keys_typed_are_read_in_order_and_0_when_theres_none() {
         let Some(mut cpu) = running() else { return };
         cpu.execute(10_000);
-        cpu.memory.type_text("ls\n");
-        cpu.memory.key(Key::Up);
+        cpu.memory_mut().type_text("ls\n");
+        cpu.memory_mut().key(Key::Up);
         cpu.execute(10_000);
         let row: Vec<u8> = (0..4)
-            .map(|x| cpu.memory.read(SCREEN as u16 + 80 + x))
+            .map(|x| cpu.memory_mut().read(SCREEN as u16 + 80 + x))
             .collect();
         assert_eq!(row, [b'l', b's', b'\r', 0x82]);
-        assert_eq!(cpu.memory.read(0x9021), 0, "none waiting");
-        assert_eq!(cpu.memory.read(0x9020), 0);
+        assert_eq!(cpu.memory_mut().read(0x9021), 0, "none waiting");
+        assert_eq!(cpu.memory_mut().read(0x9020), 0);
     }
 
     #[test]
     fn what_the_acia_receives_it_sends_back() {
         let Some(mut cpu) = running() else { return };
         cpu.execute(10_000);
-        cpu.memory.acia.incoming.extend(b"hi");
+        cpu.memory_mut().acia.incoming.extend(b"hi");
         cpu.execute(CLOCK_HZ / 100);
-        assert_eq!(cpu.memory.acia.outgoing, b"hi");
+        assert_eq!(cpu.memory_mut().acia.outgoing, b"hi");
     }
 
     #[test]
