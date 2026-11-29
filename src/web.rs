@@ -9,6 +9,7 @@ use crate::host::files;
 use crate::host::fingers::Way;
 use crate::host::machine::{Machine, PowerOnRam};
 use crate::host::page::{Page, Shared};
+use crate::host::processor::{Processor, Socket};
 use crate::host::run::{self, Host};
 use crate::host::save_state;
 use crate::machines::apple2::rom_set::Sorted;
@@ -145,7 +146,7 @@ enum Running {
     Nes(Box<Host<Nes>>),
     Atari2600(Box<Host<Atari2600>>),
     Atari7800(Box<Host<Atari7800>>),
-    X16(Box<Host<X16>>),
+    X16(Box<Host<X16, Socket<X16>>>),
 }
 
 /// Each running machine's host, `host`, as it's asked of: `$then`.
@@ -295,7 +296,8 @@ impl Emulator {
     /// BASIC, or a cartridge, `game` a .crt, in its slot, its NVRAM kept in
     /// its .srm, BASIC's, X16_BASIC. The card it was played from
     /// before, `old_card`, if it's there, what's saved on it moved into the
-    /// folder. Its banked RAM `ram_kb`, 512 to 2048. Its clock set to the
+    /// folder. Its banked RAM `ram_kb`, 512 to 2048; its CPU `cpu`, "65c02"
+    /// or "65c816" (`x16::Cpu`). Its clock set to the
     /// time where the page is, `local_seconds` after 1970 began; the RTC's
     /// RAM kept in X16_NVRAM.
     pub fn x16(
@@ -303,8 +305,10 @@ impl Emulator {
         game: &str,
         old_card: &str,
         ram_kb: u32,
+        cpu: &str,
         local_seconds: f64,
     ) -> Result<Emulator, String> {
+        let chosen = x16::Cpu::parse(cpu).ok_or(format!("no CPU {cpu}"))?;
         clock::set_local(local_seconds as i64);
         let game_path = Path::new(game);
         let cartridge = x16::is_cartridge(game_path);
@@ -341,6 +345,7 @@ impl Emulator {
         } else {
             game_path
         };
+        let cpu = x16::fitted(cpu, chosen);
         let host = Host::new(cpu, Box::new(Page(page.clone())), save_state::path(state));
         let (width, height) = x16::size();
         Ok(Emulator {
@@ -423,19 +428,19 @@ impl Emulator {
 
     /// Whether it's aimed at, as a light gun is, the pointer its.
     pub fn aimed_at(&self) -> bool {
-        each!(&self.running, host => host.cpu.memory.aimed_at())
+        each!(&self.running, host => host.cpu.memory().aimed_at())
     }
 
     /// Whether it has a mouse: the pointer its as it's locked, its moves
     /// told however far they go.
     pub fn has_mouse(&self) -> bool {
-        each!(&self.running, host => host.cpu.memory.has_mouse())
+        each!(&self.running, host => host.cpu.memory().has_mouse())
     }
 
     /// Whether it takes the keyboard's keys themselves (`key_change`), not
     /// the characters they type.
     pub fn raw_keys(&self) -> bool {
-        each!(&self.running, host => host.cpu.memory.raw_keys())
+        each!(&self.running, host => host.cpu.memory().raw_keys())
     }
 
     /// The key at `usage`, its USB HID usage, pressed (`down`, again as it

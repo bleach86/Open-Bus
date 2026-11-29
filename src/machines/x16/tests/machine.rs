@@ -123,14 +123,21 @@ mod tests {
         }
     }
 
+    /// As R49's notes have it: VPB "sets the hardware ROM bank to 0
+    /// immediately before reading a ROM vector. The previous ROM bank will
+    /// still be in zp `$01` upon interrupt handler entry." Bank 0 stays in
+    /// till `$01` is written.
     #[test]
-    fn a_vector_is_read_from_rom_bank_0_its_bank_as_it_was() {
+    fn a_vector_pulled_sets_rom_bank_0_and_01_reads_as_it_was_till_its_written() {
         let mut x16 = x16();
         x16.write(0x0001, 1);
+        assert_eq!(x16.read(0xFFFE), 0xB1);
         x16.vector_pull(true);
         assert_eq!(x16.read(0xFFFE), 0xB0);
         x16.vector_pull(false);
-        assert_eq!((x16.read(0xFFFE), x16.read(0x0001)), (0xB1, 1));
+        assert_eq!((x16.read(0xFFFE), x16.read(0x0001)), (0xB0, 1));
+        x16.write(0x0001, 1);
+        assert_eq!(x16.read(0xFFFE), 0xB1);
     }
 
     #[test]

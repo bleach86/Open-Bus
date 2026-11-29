@@ -1,0 +1,16 @@
+#!/bin/sh
+# Fetch the Commander X16's ROM (R49, its makers' release, BSD-2-Clause, not
+# part of this repository) into roms/x16/Release.R49.ROM.Image/, where the
+# X16's tests find it (`x16::rom_file`): the zip from the X16 Community's
+# GitHub, checked against its SHA-256, as the app checks it, then its
+# rom.bin taken out.
+set -e
+cd "$(dirname "$0")/.."
+url=https://github.com/X16Community/x16-rom/releases/download/r49/Release.R49.ROM.Image.zip
+sha256=95b4e3566fa44f23dda9c8295b18a5fa9ea297e5db49dc978ae241e6114e39aa
+mkdir -p roms/x16/Release.R49.ROM.Image
+zip=roms/x16/Release.R49.ROM.Image.zip
+[ -f "$zip" ] || curl -sSfL -o "$zip" "$url"
+echo "$sha256  $zip" | sha256sum -c --quiet
+unzip -o -q -j "$zip" rom.bin -d roms/x16/Release.R49.ROM.Image
+echo "roms/x16: R49's rom.bin ready"

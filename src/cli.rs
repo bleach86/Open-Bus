@@ -193,6 +193,10 @@ pub(crate) enum Machine {
         /// to 2048 (2M); 512, as it's sold, if it's not given.
         #[arg(long, value_name = "KB", default_value_t = 512)]
         ram: u32,
+        /// Its CPU: the 65C02 it's sold with, or a 65C816 in its place, as
+        /// x16emu's -c816 has it.
+        #[arg(long, value_parser = choice(["65c02", "65c816"], machines::x16::Cpu::parse), default_value = "65c02")]
+        cpu: machines::x16::Cpu,
     },
     /// The screen that changes the controls, alone.
     ///
@@ -400,13 +404,14 @@ pub fn run(args: Vec<String>) {
             cart,
             old_card,
             ram,
+            cpu,
         }) => {
             let drive = X16Drive {
                 sd,
                 fsroot,
                 old_card,
             };
-            x16(rom, game, drive, cart, ram, fullscreen)
+            x16(rom, game, drive, cart, ram, cpu, fullscreen)
         }
         Some(Machine::Controls) => machines::nes::controls(),
         Some(Machine::Pads) => host::pads::report(),
@@ -522,6 +527,7 @@ fn x16(
     drive: X16Drive,
     cart: Option<String>,
     ram: u32,
+    cpu: machines::x16::Cpu,
     fullscreen: bool,
 ) {
     use machines::x16::{self, Drive, game::Played};
@@ -574,7 +580,15 @@ fn x16(
             })
         }
     };
-    x16::run(&rom, drive, played_game, cart.as_deref(), ram, fullscreen);
+    x16::run(
+        &rom,
+        drive,
+        played_game,
+        cart.as_deref(),
+        ram,
+        cpu,
+        fullscreen,
+    );
 }
 
 /// Android's way in: SDL's activity calls this, with the arguments it's

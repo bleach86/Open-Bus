@@ -57,6 +57,7 @@ pub mod host {
     pub mod pads;
     pub mod page;
     pub mod phone_book;
+    pub mod processor;
     pub mod run;
     pub mod save_state;
     pub mod saves;

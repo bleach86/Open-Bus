@@ -6,8 +6,8 @@
 //! same machine, whose own (its ROMs, the host's side) the state can leave
 //! out.
 
-use crate::cpu::CPU;
 use crate::host::machine::Machine;
+use crate::host::processor::Processor;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -36,19 +36,20 @@ pub fn path(first: &Path) -> PathBuf {
 }
 
 /// The state of `cpu` and its machine.
-pub fn state<M: Machine>(cpu: &CPU<M>) -> Result<Vec<u8>, String> {
+pub fn state<P: Processor>(cpu: &P) -> Result<Vec<u8>, String> {
     let header = Header {
         magic: MAGIC.to_string(),
         version: VERSION,
-        machine: cpu.memory.identity(),
+        machine: cpu.identity(),
     };
-    let state = postcard::to_stdvec(&header).map_err(|e| e.to_string())?;
-    postcard::to_extend(cpu, state).map_err(|e| e.to_string())
+    let mut state = postcard::to_stdvec(&header).map_err(|e| e.to_string())?;
+    state.extend(cpu.state()?);
+    Ok(state)
 }
 
 /// The machine put as it was in `state`, if it's a state, of this version,
 /// of this machine; what a state leaves out its own.
-pub fn restore<M: Machine>(cpu: &mut CPU<M>, state: &[u8]) -> Result<(), String> {
+pub fn restore<P: Processor>(cpu: &mut P, state: &[u8]) -> Result<(), String> {
     let not_a_state = || "not a save state".to_string();
     let (header, rest) = postcard::take_from_bytes::<Header>(state).map_err(|_| not_a_state())?;
     if header.magic != MAGIC {
@@ -60,11 +61,11 @@ pub fn restore<M: Machine>(cpu: &mut CPU<M>, state: &[u8]) -> Result<(), String>
             header.version
         ));
     }
-    if header.machine != cpu.memory.identity() {
+    if header.machine != cpu.identity() {
         return Err(format!("a state of another machine: {}", header.machine));
     }
-    let mut loaded: CPU<M> = postcard::from_bytes(rest).map_err(|e| e.to_string())?;
-    loaded.memory.keep(&mut cpu.memory);
+    let mut loaded = cpu.loaded(rest)?;
+    loaded.memory_mut().keep(cpu.memory_mut());
     *cpu = loaded;
     Ok(())
 }
@@ -73,17 +74,17 @@ pub fn restore<M: Machine>(cpu: &mut CPU<M>, state: &[u8]) -> Result<(), String>
 /// them: a state with no header, as it's only ever loaded back into the
 /// machine it's of, as it's running (and its ROMs not checked for that, the
 /// most of making one); and squeezed, many being kept.
-pub fn moment<M: Machine>(cpu: &CPU<M>) -> Result<Vec<u8>, String> {
-    let state = postcard::to_stdvec(cpu).map_err(|e| e.to_string())?;
+pub fn moment<P: Processor>(cpu: &P) -> Result<Vec<u8>, String> {
+    let state = cpu.state()?;
     Ok(miniz_oxide::deflate::compress_to_vec(&state, 1))
 }
 
 /// The machine put back as it was at `moment`; what a state leaves out its
 /// own.
-pub fn back_to<M: Machine>(cpu: &mut CPU<M>, moment: &[u8]) -> Result<(), String> {
+pub fn back_to<P: Processor>(cpu: &mut P, moment: &[u8]) -> Result<(), String> {
     let state = miniz_oxide::inflate::decompress_to_vec(moment).map_err(|e| format!("{e:?}"))?;
-    let mut loaded: CPU<M> = postcard::from_bytes(&state).map_err(|e| e.to_string())?;
-    loaded.memory.keep(&mut cpu.memory);
+    let mut loaded = cpu.loaded(&state)?;
+    loaded.memory_mut().keep(cpu.memory_mut());
     *cpu = loaded;
     Ok(())
 }
