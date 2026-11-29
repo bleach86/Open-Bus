@@ -7,8 +7,11 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::FULL_SPEED;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
     use crate::host::machine::Machine;
     use crate::machines::apple2::mockingboard::Mockingboard;
     use crate::machines::apple2::{Apple2, CLOCK_HZ, CYCLES_PER_FRAME};
@@ -148,7 +151,7 @@ mod tests {
     }
 
     /// The test's program on an Apple with the card; None without it.
-    fn program() -> Option<(CPU<Apple2>, String)> {
+    fn program() -> Option<(Mos6502<Apple2>, String)> {
         let roms = Path::new(env!("CARGO_MANIFEST_DIR")).join("roms");
         let (Ok(rom), Ok(labels)) = (
             std::fs::read(roms.join("mockingboard_test.bin")),
@@ -159,8 +162,7 @@ mod tests {
         };
         let mut apple = Apple2::new(rom);
         apple.mockingboards[0] = Some(Mockingboard::new());
-        let mut cpu = CPU::with_bus(apple);
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
         cpu.reset();
         Some((cpu, labels))
     }
@@ -179,14 +181,15 @@ mod tests {
             return;
         };
         let looping = label(&labels, "loop");
-        while cpu.pc != looping {
+        while cpu.pc() != u32::from(looping) {
             cpu.execute(1);
         }
         assert_eq!(
-            cpu.memory.ram[0x02], 6,
+            cpu.memory_mut().ram[0x02],
+            6,
             "timer 1 not counted down 6 between two reads, 6 cycles apart"
         );
-        let ay = &cpu.memory.mockingboards[0].as_ref().unwrap().ays[0];
+        let ay = &cpu.memory().mockingboards[0].as_ref().unwrap().ays[0];
         assert_eq!(
             (ay.regs[0], ay.regs[1], ay.regs[7], ay.regs[8]),
             (0x23, 0x01, 0x3E, 15),
@@ -194,15 +197,16 @@ mod tests {
         );
 
         // Each interrupt counted: when, an instruction at a time.
-        let count =
-            |cpu: &CPU<Apple2>| cpu.memory.ram[0x00] as u32 | (cpu.memory.ram[0x01] as u32) << 8;
+        let count = |cpu: &Mos6502<Apple2>| {
+            cpu.memory().ram[0x00] as u32 | (cpu.memory().ram[0x01] as u32) << 8
+        };
         let mut at = Vec::new();
-        let until = cpu.clock + CLOCK_HZ;
-        while at.len() < 101 && cpu.clock < until {
+        let until = cpu.clock() + CLOCK_HZ;
+        while at.len() < 101 && cpu.clock() < until {
             let before = count(&cpu);
             cpu.execute(1);
             if count(&cpu) != before {
-                at.push(cpu.clock);
+                at.push(cpu.clock());
             }
         }
         assert_eq!(at.len(), 101, "not 101 interrupts in a second");
@@ -227,11 +231,11 @@ mod tests {
         let Some((mut cpu, _)) = program() else {
             return;
         };
-        cpu.memory.sound_on();
+        cpu.memory_mut().sound_on();
         cpu.execute(60 * CYCLES_PER_FRAME);
         // In stereo: the first AY's tone on the left, nothing on the right.
         let (left, right): (Vec<f32>, Vec<f32>) = cpu
-            .memory
+            .memory_mut()
             .sound()
             .chunks(2)
             .map(|frame| (frame[0], frame[1]))

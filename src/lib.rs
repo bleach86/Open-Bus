@@ -3,7 +3,6 @@
 //! the window, and has its files in memory).
 
 pub mod cpu;
-pub mod cpu816;
 
 /// The chips the machines are made of, besides the CPU.
 pub mod chips {
@@ -57,7 +56,6 @@ pub mod host {
     pub mod pads;
     pub mod page;
     pub mod phone_book;
-    pub mod processor;
     pub mod run;
     pub mod save_state;
     pub mod saves;

@@ -91,13 +91,17 @@ pub mod vera_fx;
 
 use crate::chips::via6522::Via6522;
 use crate::chips::ym2151::Ym2151;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::cpu::Chip;
+use crate::cpu::Cpu;
 use crate::cpu::bus::{Bus, Registers};
-use crate::cpu::{CPU, Variant};
+use crate::cpu::mos6502::{Mos6502, Variant};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::cpu::w65c816::W65C816;
 use crate::host::clock;
 use crate::host::display::{Gamepad, Key, Pointer, Scancode};
 use crate::host::files;
 use crate::host::machine::{Input, Machine, Picture};
-use crate::host::processor::Socket;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::host::run::Host;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1403,12 +1407,12 @@ pub fn blank_card(card: &Path) -> Result<(), String> {
 
 /// The X16 with the ROM at `rom`, turned on, its SD card the image at
 /// `sd_card`, if there's one; in its slot `cartridge`, if there's one, its
-/// NVRAM kept in the file it's given.
-pub fn build(
+/// NVRAM kept in the file it's given. Its CPU still to be fitted (`fitted`).
+pub fn board(
     rom: &str,
     sd_card: Option<&str>,
     cartridge: Option<(Cartridge, Option<&Path>)>,
-) -> Result<CPU<X16>, String> {
+) -> Result<X16, String> {
     let path = Path::new(rom);
     let bytes = files::read(path).map_err(|e| format!("{rom}: {e}"))?;
     let mut x16 = X16::new(&bytes).map_err(|e| format!("{rom}: {e}"))?;
@@ -1422,42 +1426,31 @@ pub fn build(
         .parent()
         .and_then(Path::file_name)
         .map_or(String::new(), |name| name.to_string_lossy().into_owned());
-    let mut cpu = CPU::with_bus(x16);
-    cpu.variant = Variant::Wdc65C02;
-    cpu.clock_hz = CLOCK_HZ;
+    Ok(x16)
+}
+
+/// `x16` with a CPU in its socket, `variant` of its kind, reset: the WDC
+/// 65C02 it's sold with, or a WDC 65C816, which the board takes in its
+/// place, as x16emu's -c816 has it. The board doesn't latch the 816's bank
+/// byte, so its 16M is the 65C02's 64K over and over; VPB, as it pulls a
+/// vector, has ROM bank 0, as for the 65C02.
+pub fn fitted<C: Cpu<Bus = X16>>(x16: X16, variant: C::Variant) -> C {
+    let mut cpu = C::with_bus(x16, variant, CLOCK_HZ);
     cpu.reset();
-    Ok(cpu)
+    cpu
 }
 
-/// The CPU in its socket: the WDC 65C02 it's sold with, or a WDC 65C816,
-/// which the board takes in its place, as x16emu's -c816 has it. The board
-/// doesn't latch the 816's bank byte, so its 16M is the 65C02's 64K over
-/// and over; VPB, as it pulls a vector, has ROM bank 0, as for the 65C02.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Cpu {
-    #[default]
-    W65C02,
-    W65C816,
+/// The X16 as `board` has it, with the WDC 65C02 it's sold with.
+pub fn build(
+    rom: &str,
+    sd_card: Option<&str>,
+    cartridge: Option<(Cartridge, Option<&Path>)>,
+) -> Result<Mos6502<X16>, String> {
+    Ok(fitted(board(rom, sd_card, cartridge)?, Variant::Wdc65C02))
 }
 
-impl Cpu {
-    /// As `--cpu=` names it.
-    pub fn parse(name: &str) -> Option<Cpu> {
-        match name {
-            "65c02" => Some(Cpu::W65C02),
-            "65c816" => Some(Cpu::W65C816),
-            _ => None,
-        }
-    }
-}
-
-/// The X16 `build` made, with `chosen` in its socket.
-pub fn fitted(cpu: CPU<X16>, chosen: Cpu) -> Socket<X16> {
-    match chosen {
-        Cpu::W65C02 => Socket::W65C02(cpu),
-        Cpu::W65C816 => Socket::with_65c816(cpu),
-    }
-}
+/// The CPUs its socket takes, as `--cpu=` and its settings name them.
+pub const CHIPS: [&str; 2] = ["w65c02", "65c816"];
 
 /// How big its picture's shown: half as big again, 960 by 720.
 pub fn size() -> (u32, u32) {
@@ -1484,7 +1477,7 @@ pub fn run(
     game: Option<&str>,
     cartridge_at: Option<&str>,
     ram_kb: u32,
-    chosen: Cpu,
+    chosen: Chip,
     fullscreen: bool,
 ) {
     let sd_card = match &drive {
@@ -1497,27 +1490,36 @@ pub fn run(
         let inserted = cartridge(Path::new(at)).unwrap_or_else(|e| panic!("{e}"));
         (inserted, nvram.as_deref())
     });
-    let mut cpu = build(rom, sd_card, inserted).unwrap_or_else(|e| panic!("{e}"));
-    cpu.memory
-        .set_ram_kb(ram_kb)
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut x16 = board(rom, sd_card, inserted).unwrap_or_else(|e| panic!("{e}"));
+    x16.set_ram_kb(ram_kb).unwrap_or_else(|e| panic!("{e}"));
     if let Drive::Folder(played) = drive {
-        cpu.memory
-            .share_folder(&played.root, &played.start_in, played.program);
+        x16.share_folder(&played.root, &played.start_in, played.program);
     }
     let before = Path::new(NVRAM_FILE);
-    cpu.memory
-        .keep_nvram(&saves::machine(NVRAM_SAVE, before), before);
+    x16.keep_nvram(&saves::machine(NVRAM_SAVE, before), before);
     let phone_book = saves::machine(PHONE_BOOK_SAVE, Path::new(PHONE_BOOK_FILE));
-    cpu.memory.network.modem.phone_book.keep_in(&phone_book);
+    x16.network.modem.phone_book.keep_in(&phone_book);
     if let Some(game) = game.or(cartridge_at) {
-        cpu.memory.name = game_name(Path::new(game));
+        x16.name = game_name(Path::new(game));
     }
-    let title = cpu.memory.title();
-    let window = Window::new(&title, WIDTH, HEIGHT, size(), fullscreen);
     let first = cartridge_at.or(game).or(sd_card).unwrap_or(rom);
     let state = save_state::path(Path::new(first));
-    Host::new(fitted(cpu, chosen), Box::new(window), state).run();
+    match chosen {
+        Chip::Mos6502(variant) => run_on(fitted::<Mos6502<X16>>(x16, variant), state, fullscreen),
+        Chip::W65C816(variant) => run_on(fitted::<W65C816<X16>>(x16, variant), state, fullscreen),
+    }
+}
+
+/// `cpu`'s X16 run in a window, its state kept at `state`.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_on<C: Cpu<Bus = X16> + Serialize + serde::de::DeserializeOwned>(
+    cpu: C,
+    state: PathBuf,
+    fullscreen: bool,
+) {
+    let title = cpu.memory().title();
+    let window = Window::new(&title, WIDTH, HEIGHT, size(), fullscreen);
+    Host::new(cpu, Box::new(window), state).run();
 }
 
 /// The X16's memory as device 8's folder reads and writes it, MACPTR's and

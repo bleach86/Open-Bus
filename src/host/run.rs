@@ -12,17 +12,18 @@
 //! `Host::frame` is a frame, for whatever calls it a frame at a time;
 //! `Host::run` calls it, keeping the machine to its clock.
 
-use crate::cpu::CPU;
+use crate::cpu::Cpu;
 use crate::host::clock;
 use crate::host::controls::{ACTIONS, Action, BUTTONS, Controls, REMOTE_OK, is_stick, name};
 use crate::host::display::{COPY_KEY, Display, Gamepad, Key, PASTE_KEY};
 use crate::host::files;
 use crate::host::machine::{Input, Machine};
 use crate::host::notice;
-use crate::host::processor::Processor;
 use crate::host::save_state;
 use crate::host::saves;
 use crate::host::stats::Stats;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -172,12 +173,11 @@ const REWIND_NOTICE: &str = "Rewind";
 /// saves, which it leaves alone.
 pub static RESUME: AtomicBool = AtomicBool::new(false);
 
-/// A machine run, its CPU `P`: the 6502 family's, unless it's another
-/// (`Processor`).
-pub struct Host<M: Machine, P: Processor<Machine = M> = CPU<M>> {
+/// A machine run: its CPU (`Cpu`), wired to it.
+pub struct Host<C: Cpu<Bus: Machine>> {
     /// Whether the machine has a mouse, as the display was last told.
     has_mouse: bool,
-    pub cpu: P,
+    pub cpu: C,
     display: Box<dyn Display>,
     /// Where its save state is kept.
     state: PathBuf,
@@ -220,8 +220,8 @@ pub struct Host<M: Machine, P: Processor<Machine = M> = CPU<M>> {
     resetting: u32,
 }
 
-impl<M: Machine, P: Processor<Machine = M>> Host<M, P> {
-    pub fn new(mut cpu: P, mut display: Box<dyn Display>, state: PathBuf) -> Self {
+impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
+    pub fn new(mut cpu: C, mut display: Box<dyn Display>, state: PathBuf) -> Self {
         if !display.text_only() {
             cpu.memory_mut().sound_on();
         }
@@ -902,7 +902,7 @@ impl<M: Machine, P: Processor<Machine = M>> Host<M, P> {
             Some(refresh) => format!("VSYNC ON {refresh:.0} HZ"),
             None => "VSYNC OFF".to_string(),
         });
-        lines.push(cpu.registers());
+        lines.push(cpu.register_line());
         lines.extend(cpu.memory().debug());
         lines
     }

@@ -19,7 +19,7 @@ how the parts connect, and the rules that keep them working.
                src/machines/<machine>  ── implements Machine + Bus
                       │  is the bus of
                       ▼
-               src/cpu.rs  ── the 6502 family
+               src/cpu/    ── the CPUs: the 6502 family, the 65C816
                src/chips/  ── chips shared between machines
 ```
 
@@ -29,9 +29,19 @@ button handed to it.
 
 ## The CPU and the bus
 
-`CPU<B: Bus>` is one 6502-family core, generic over what it's wired to. Its
-`Variant` picks the NMOS 6502 (undocumented opcodes included), the Synertek,
-Rockwell or WDC 65C02, or the NES's Ricoh 2A03.
+`Cpu` (`src/cpu.rs`) is what every CPU has: `with_bus(machine, variant,
+clock_hz)` to build one, `reset`, `step`, `execute`, `run_frame`, its
+`memory`, its clock, and its `registers`. Two cores implement it, each with
+its own registers and variants:
+
+- `Mos6502<B: Bus>` (`src/cpu/mos6502/`): the NMOS 6502 (undocumented opcodes
+  included), the Synertek, Rockwell or WDC 65C02, or the NES's Ricoh 2A03.
+- `W65C816<B: Bus>` (`src/cpu/w65c816/`): WDC's 65C816, its 24-bit address
+  on `Bus::read_long` and `Bus::write_long` with the pins' `Signals`.
+
+Each has its instructions in `instructions/`, by what they do, and its opcode
+table in `instructions/op_codes.rs`. A machine that takes either (the X16)
+names it by its `Chip`, and builds the CPU chosen.
 
 The CPU does one bus access per cycle, as the real chip does. Each access is a
 `Bus::read` or `Bus::write` followed by `Bus::tick`, and a machine runs its
@@ -40,12 +50,12 @@ other chips in `tick`. The interrupt lines (`irq`, `nmi`), `reset_held`,
 bus too. The CPU polls them as the real one samples its pins, so interrupt
 timing follows from the bus and needs no special cases.
 
-`CPU::run_frame` runs instructions until `Bus::hand_back` says a frame has
+`Cpu::run_frame` runs instructions until `Bus::hand_back` says a frame has
 ended. Then control returns to the host.
 
-The CPU is checked against Tom Harte's SingleStepTests (every opcode, every
-cycle's bus access) and Klaus Dormann's functional tests. See the README for
-fetching them. A change to `src/cpu/` should pass both.
+Both cores are checked against Tom Harte's SingleStepTests (every opcode,
+every cycle's bus access) and Klaus Dormann's functional tests. See the README
+for fetching them. A change to `src/cpu/` should pass both.
 
 ## Machines
 

@@ -54,8 +54,9 @@ mod tests {
 }
 
 use crate::chips::riot6532::Riot;
+use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
-use crate::cpu::{CPU, Variant};
+use crate::cpu::mos6502::{Mos6502, Variant};
 use crate::host::display::{Gamepad, Key, SAMPLE_RATE};
 use crate::host::files;
 use crate::host::machine::{Input, Machine, Picture};
@@ -666,14 +667,16 @@ fn console(
     known: Option<&database::Known>,
     region: Region,
     layout: Region,
-) -> Result<CPU<Atari2600>, String> {
+) -> Result<Mos6502<Atari2600>, String> {
     let kind = Kind::named(known.map_or("", |known| known.kind))?;
     let mut cartridge = Cartridge::new(image, kind, clock_hz(region))?;
     cartridge.start_bank = known.and_then(|known| known.start_bank);
     cartridge.reset();
-    let mut cpu = CPU::with_bus(Atari2600::new(cartridge, region, layout));
-    cpu.variant = Variant::Nmos6502;
-    cpu.clock_hz = clock_hz(region);
+    let mut cpu = Mos6502::with_bus(
+        Atari2600::new(cartridge, region, layout),
+        Variant::Nmos6502,
+        clock_hz(region),
+    );
     cpu.reset();
     Ok(cpu)
 }
@@ -688,7 +691,7 @@ fn layout_of(image: &[u8], known: Option<&database::Known>, region: Region) -> R
     let mut lines: Vec<u32> = (0..60)
         .map(|_| {
             cpu.run_frame();
-            cpu.memory.tia.frame.lines_between_vsyncs
+            cpu.memory_mut().tia.frame.lines_between_vsyncs
         })
         .skip(30)
         .collect();
@@ -702,7 +705,7 @@ fn layout_of(image: &[u8], known: Option<&database::Known>, region: Region) -> R
 
 /// The 2600, on whichever host, with the game at `rom` (a ROM, or a zip of
 /// one), its region `region`, or as Stella's properties or its name say.
-pub fn build(rom: &str, region: Option<Region>) -> Result<CPU<Atari2600>, String> {
+pub fn build(rom: &str, region: Option<Region>) -> Result<Mos6502<Atari2600>, String> {
     let path = Path::new(rom);
     let image = image(path).map_err(|e| format!("{rom}: {e}"))?;
     let known = database::find(&crate::host::md5::md5(&image));
@@ -723,7 +726,7 @@ pub fn build(rom: &str, region: Option<Region>) -> Result<CPU<Atari2600>, String
         .or(formatted)
         .unwrap_or(if pal { Region::Pal } else { Region::Ntsc });
     let mut cpu = console(&image, known, region, layout).map_err(|e| format!("{rom}: {e}"))?;
-    let atari = &mut cpu.memory;
+    let atari = cpu.memory_mut();
     for (port, controller) in atari.controllers.iter_mut().enumerate() {
         let named = known.and_then(|known| known.controllers[port]);
         *controller = named.map_or_else(|| Controller::found(&image, port == 1), Controller::named);
@@ -783,9 +786,9 @@ pub fn size(layout: Region) -> (u32, u32) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(rom: &str, fullscreen: bool, region: Option<Region>) {
     let cpu = build(rom, region).unwrap_or_else(|e| panic!("{e}"));
-    let layout = cpu.memory.layout;
-    let height = cpu.memory.tia.frame.height as usize;
-    let title = cpu.memory.title();
+    let layout = cpu.memory().layout;
+    let height = cpu.memory().tia.frame.height as usize;
+    let title = cpu.memory().title();
     let window = Window::new(&title, tia::WIDTH, height, size(layout), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(rom))).run();
 }

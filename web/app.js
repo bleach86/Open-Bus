@@ -3690,7 +3690,7 @@ page('power-on-ram').value = localStorage.getItem('ram') ?? 'ones';
 page('power-on-ram').onchange = ({ target }) => localStorage.setItem('ram', target.value);
 page('x16-memory').value = localStorage.getItem('x16-memory') ?? '512';
 page('x16-memory').onchange = ({ target }) => localStorage.setItem('x16-memory', target.value);
-page('x16-cpu').value = localStorage.getItem('x16-cpu') ?? '65c02';
+page('x16-cpu').value = localStorage.getItem('x16-cpu') ?? 'w65c02';
 page('x16-cpu').onchange = ({ target }) => localStorage.setItem('x16-cpu', target.value);
 page('background').value = localStorage.getItem('background') ?? 'sunset';
 page('background').onchange = ({ target }) => {

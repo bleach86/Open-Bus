@@ -8,8 +8,12 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::DEFAULT_CLOCK_HZ;
+    use crate::cpu::FULL_SPEED;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
     use crate::machines::apple2::hard_disk::{FIRMWARE, HardDisk, Volume};
     use crate::machines::apple2::{Apple2, CLOCK_HZ};
     use std::path::{Path, PathBuf};
@@ -168,11 +172,11 @@ mod tests {
         let mut card = HardDisk::new();
         card.units[0] = Some(Volume::open(&file).unwrap());
         apple.hard_disk = Some(card);
-        let mut cpu = CPU::with_bus(apple);
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, DEFAULT_CLOCK_HZ);
         cpu.reset();
         cpu.execute(200_000);
 
-        let ram = &cpu.memory.ram;
+        let ram = &cpu.memory().ram;
         assert_eq!(
             u16::from_le_bytes([ram[0], ram[1]]),
             1000,
@@ -225,28 +229,27 @@ mod tests {
         let mut card = HardDisk::new();
         card.units[0] = Some(volume);
         apple.hard_disk = Some(card);
-        let mut cpu = CPU::with_bus(apple);
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
         cpu.reset();
-        let up = |cpu: &CPU<Apple2>| {
-            cpu.memory
+        let up = |cpu: &Mos6502<Apple2>| {
+            cpu.memory()
                 .text()
                 .iter()
                 .any(|line| line.contains("PRODOS 8"))
         };
-        while !up(&cpu) && cpu.clock < 5 * CLOCK_HZ {
+        while !up(&cpu) && cpu.clock() < 5 * CLOCK_HZ {
             cpu.execute(100_000);
         }
-        assert!(up(&cpu), "ProDOS not up: {:#?}", cpu.memory.text());
+        assert!(up(&cpu), "ProDOS not up: {:#?}", cpu.memory_mut().text());
         // On into the game, its high-res, loaded from the card alone.
         cpu.execute(5 * CLOCK_HZ);
         assert!(
-            cpu.memory.graphics && cpu.memory.hires,
+            cpu.memory_mut().graphics && cpu.memory_mut().hires,
             "the game not up: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         assert_eq!(
-            cpu.memory.read(0xC7FF),
+            cpu.memory_mut().read(0xC7FF),
             FIRMWARE[0xFF],
             "slot 7 not the card's firmware"
         );

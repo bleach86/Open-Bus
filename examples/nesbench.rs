@@ -10,6 +10,7 @@
 //! tools/nesbench runs this on games, against another commit's build.
 
 use clap::Parser;
+use cpu_emu::cpu::Cpu;
 use cpu_emu::host::display::Gamepad;
 use cpu_emu::host::machine::{Input, Machine};
 use cpu_emu::host::zip::crc32;
@@ -53,9 +54,9 @@ fn main() {
         std::process::exit(1);
     });
     if args.fast {
-        cpu.memory.performance();
+        cpu.memory_mut().performance();
     }
-    cpu.memory.sound_on();
+    cpu.memory_mut().sound_on();
     let mut log = args
         .log
         .map(|path| BufWriter::new(File::create(path).expect("the log can't be made")));
@@ -65,23 +66,23 @@ fn main() {
     let mut cycles = 0u64;
     let mut bytes = Vec::new();
     for frame in 0..args.frames {
-        cpu.memory.input(Input {
+        cpu.memory_mut().input(Input {
             gamepad: pad(frame),
             ..Default::default()
         });
-        let (start, clock) = (Instant::now(), cpu.clock);
+        let (start, clock) = (Instant::now(), cpu.clock());
         cpu.run_frame();
         took += start.elapsed().as_secs_f64();
-        cycles += cpu.clock.wrapping_sub(clock) as u64;
+        cycles += cpu.clock().wrapping_sub(clock) as u64;
 
         bytes.clear();
-        let sound = cpu.memory.sound();
+        let sound = cpu.memory_mut().sound();
         bytes.extend(sound.iter().flat_map(|sample| sample.to_le_bytes()));
         sound.clear();
         let sound = crc32(&bytes);
 
         bytes.clear();
-        let picture = cpu.memory.picture();
+        let picture = cpu.memory_mut().picture();
         bytes.extend(picture.pixels.iter().flat_map(|pixel| pixel.to_le_bytes()));
         let picture = crc32(&bytes);
 
@@ -92,7 +93,7 @@ fn main() {
         }
     }
     // The console's own time for those frames, its clock's.
-    let real = cycles as f64 / cpu.clock_hz as f64;
+    let real = cycles as f64 / cpu.clock_hz() as f64;
     println!(
         "{} frames in {took:.3}s: {:.0}% of real time; picture {picture_sum:08x} sound {sound_sum:08x}",
         args.frames,

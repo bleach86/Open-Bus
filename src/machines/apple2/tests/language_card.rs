@@ -6,8 +6,11 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::FULL_SPEED;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
     use crate::host::machine::Machine;
     use crate::machines::apple2::disk_image::Disk;
     use crate::machines::apple2::disk2::Disk2;
@@ -163,25 +166,25 @@ mod tests {
     }
 
     /// The keys typed, each when the last has been taken.
-    fn type_in(cpu: &mut CPU<Apple2>, keys: &[u8]) {
+    fn type_in(cpu: &mut Mos6502<Apple2>, keys: &[u8]) {
         for &key in keys {
-            while cpu.memory.keyboard & 0x80 != 0 {
+            while cpu.memory_mut().keyboard & 0x80 != 0 {
                 cpu.execute(1_000);
             }
-            cpu.memory.press(key);
+            cpu.memory_mut().press(key);
         }
     }
 
     /// The screen's line `up` lines above the cursor's (the monitor's CV, at $25).
-    fn line(cpu: &CPU<Apple2>, up: usize) -> String {
-        let row = (cpu.memory.ram[0x25] as usize).saturating_sub(up);
-        cpu.memory.text()[row.min(23)].trim_end().to_string()
+    fn line(cpu: &Mos6502<Apple2>, up: usize) -> String {
+        let row = (cpu.memory().ram[0x25] as usize).saturating_sub(up);
+        cpu.memory().text()[row.min(23)].trim_end().to_string()
     }
 
     /// Run until the cursor's line is `prompt`, for up to `seconds`.
-    fn run_until(cpu: &mut CPU<Apple2>, prompt: &str, seconds: u32) -> bool {
-        let until = cpu.clock + seconds * CLOCK_HZ;
-        while line(cpu, 0) != prompt && cpu.clock < until {
+    fn run_until(cpu: &mut Mos6502<Apple2>, prompt: &str, seconds: u32) -> bool {
+        let until = cpu.clock() + seconds * CLOCK_HZ;
+        while line(cpu, 0) != prompt && cpu.clock() < until {
             cpu.execute(100_000);
         }
         line(cpu, 0) == prompt
@@ -205,23 +208,22 @@ mod tests {
         let mut apple = Apple2::new(rom);
         apple.language_card = Some(LanguageCard::new());
         apple.disk2 = Some(card);
-        let mut cpu = CPU::with_bus(apple);
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
         cpu.reset();
 
         // HELLO run, Integer BASIC loaded, and Applesoft's prompt.
         assert!(
             run_until(&mut cpu, "]", 20),
             "no prompt: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         type_in(&mut cpu, b"INT\r");
         assert!(
             run_until(&mut cpu, ">", 2),
             "no Integer BASIC: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
-        let card = cpu.memory.language_card.as_ref().unwrap();
+        let card = cpu.memory_mut().language_card.as_ref().unwrap();
         assert!(
             card.read_ram && !card.write_enabled,
             "Integer BASIC not read from the card"
@@ -232,9 +234,9 @@ mod tests {
         assert!(
             run_until(&mut cpu, ">", 1),
             "PRINT 7/2: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
-        let text = cpu.memory.text();
+        let text = cpu.memory_mut().text();
         let typed = text
             .iter()
             .position(|line| line.trim_end() == ">PRINT 7/2")
@@ -243,27 +245,27 @@ mod tests {
 
         // Reset: the card reads the ROM, and the ROM's reset goes to DOS's,
         // which switches it back in for Integer BASIC.
-        cpu.memory.reset_button(true);
+        cpu.memory_mut().reset_button(true);
         cpu.execute(2 * CYCLES_PER_FRAME);
         assert!(
-            !cpu.memory.language_card.as_ref().unwrap().read_ram,
+            !cpu.memory_mut().language_card.as_ref().unwrap().read_ram,
             "the card not reset"
         );
-        cpu.memory.reset_button(false);
+        cpu.memory_mut().reset_button(false);
         cpu.execute(CYCLES_PER_FRAME);
         assert!(
             run_until(&mut cpu, ">", 1),
             "not back to Integer BASIC: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         assert_eq!(
-            cpu.memory.ram[0x25],
+            cpu.memory().ram[0x25],
             23,
             "the prompt not reset's, at the bottom: {:#?}",
-            cpu.memory.text()
+            cpu.memory().text()
         );
         assert!(
-            cpu.memory.language_card.as_ref().unwrap().read_ram,
+            cpu.memory_mut().language_card.as_ref().unwrap().read_ram,
             "Integer BASIC not read from the card"
         );
 
@@ -271,10 +273,10 @@ mod tests {
         assert!(
             run_until(&mut cpu, "]", 2),
             "not back to Applesoft: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         assert!(
-            !cpu.memory.language_card.as_ref().unwrap().read_ram,
+            !cpu.memory_mut().language_card.as_ref().unwrap().read_ram,
             "Applesoft not read from the ROM"
         );
     }

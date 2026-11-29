@@ -4,7 +4,10 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::DEFAULT_CLOCK_HZ;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
     use crate::host::machine::Machine;
     use crate::host::page::{Page, Shared};
     use crate::host::run::Host;
@@ -13,13 +16,13 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    fn host() -> (Host<Nes>, Rc<RefCell<Shared>>) {
+    fn host() -> (Host<Mos6502<Nes>>, Rc<RefCell<Shared>>) {
         let mut image = b"NES\x1A\x01\x01".to_vec();
         image.extend([0; 10]);
         image.extend([0xEA; 0x4000 + 0x2000]);
         let mut nes = Nes::new(Cartridge::new(&image).unwrap());
         nes.name = "Test".to_string();
-        let mut cpu = CPU::with_bus(nes);
+        let mut cpu = Mos6502::with_bus(nes, Variant::Nmos6502, DEFAULT_CLOCK_HZ);
         cpu.reset();
         let page = Rc::new(RefCell::new(Shared::default()));
         let state = std::env::temp_dir().join("cpu_emu_no_page_state");
@@ -87,14 +90,17 @@ mod tests {
         page.borrow_mut().gamepad.start = true;
         page.borrow_mut().gamepad_2.b = true;
         host.frame();
-        assert!(host.cpu.memory.gamepad.start, "the gamepad not given");
-        assert!(host.cpu.memory.gamepad_2.b, "the second gamepad not given");
+        assert!(host.cpu.memory_mut().gamepad.start, "the gamepad not given");
+        assert!(
+            host.cpu.memory_mut().gamepad_2.b,
+            "the second gamepad not given"
+        );
         page.borrow_mut().reset = true;
         host.frame();
-        let pc = host.cpu.pc;
+        let pc = host.cpu.pc();
         host.frame();
-        assert_eq!(host.cpu.pc, pc, "the CPU ran, Reset held");
-        assert_eq!(host.cpu.memory.title(), "NES   Test");
+        assert_eq!(host.cpu.pc(), pc, "the CPU ran, Reset held");
+        assert_eq!(host.cpu.memory().title(), "NES   Test");
     }
 
     /// Fingers on the picture are the pointer while they're used, a

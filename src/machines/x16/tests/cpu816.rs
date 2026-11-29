@@ -8,10 +8,11 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::cpu::Cpu;
     use crate::cpu::bus::Bus;
+    use crate::cpu::w65c816::{Variant, W65C816};
     use crate::host::machine::{Input, Machine};
-    use crate::host::processor::{Processor, Socket};
-    use crate::machines::x16::{self, Cpu, X16};
+    use crate::machines::x16::{self, X16};
     use std::path::{Path, PathBuf};
 
     /// A folder of its own for a test, empty.
@@ -24,23 +25,21 @@ mod tests {
     }
 
     /// The X16 with its ROM and a 65C816, device 8 the folder `root`.
-    fn booting(root: &Path) -> Socket<X16> {
+    fn booting(root: &Path) -> W65C816<X16> {
         let rom = x16::rom_file().expect("no X16 ROM in roms/x16/: run tools/fetch-x16-rom");
-        let mut cpu = x16::build(&rom.to_string_lossy(), None, None).unwrap();
-        cpu.memory.share_folder(root, root, None);
-        let socket = x16::fitted(cpu, Cpu::W65C816);
-        assert!(matches!(socket, Socket::W65C816(_)));
-        socket
+        let mut x16 = x16::board(&rom.to_string_lossy(), None, None).unwrap();
+        x16.share_folder(root, root, None);
+        x16::fitted(x16, Variant::W65C816S)
     }
 
-    fn frames(cpu: &mut Socket<X16>, frames: usize) {
+    fn frames(cpu: &mut W65C816<X16>, frames: usize) {
         for _ in 0..frames {
             cpu.memory_mut().input(Input::default());
             cpu.run_frame();
         }
     }
 
-    fn screen(cpu: &Socket<X16>) -> String {
+    fn screen(cpu: &W65C816<X16>) -> String {
         cpu.memory().screen_text().unwrap_or_default()
     }
 

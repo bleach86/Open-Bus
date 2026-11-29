@@ -10,7 +10,10 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::{CPU, Variant};
+    use crate::cpu::Cpu;
+    use crate::cpu::FULL_SPEED;
+    use crate::cpu::mos6502::Registers;
+    use crate::cpu::mos6502::{Mos6502, Variant};
     use crate::host::machine::Machine;
     use crate::machines::nes::cartridge::Cartridge;
     use crate::machines::nes::region::Region;
@@ -22,15 +25,17 @@ mod tests {
     }
 
     /// The NES with the ROM at `path`, reset; none if it isn't there.
-    fn nes(path: &Path) -> Option<CPU<Nes>> {
+    fn nes(path: &Path) -> Option<Mos6502<Nes>> {
         nes_of(path, Region::Ntsc)
     }
 
-    fn nes_of(path: &Path, region: Region) -> Option<CPU<Nes>> {
+    fn nes_of(path: &Path, region: Region) -> Option<Mos6502<Nes>> {
         let image = nes::image(path).ok()?;
-        let mut cpu = CPU::with_bus(Nes::of(Cartridge::new(&image).unwrap(), region));
-        cpu.variant = Variant::Ricoh2A03;
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(
+            Nes::of(Cartridge::new(&image).unwrap(), region),
+            Variant::Ricoh2A03,
+            FULL_SPEED,
+        );
         cpu.reset();
         Some(cpu)
     }
@@ -44,10 +49,14 @@ mod tests {
             eprintln!("nes test: no nestest in roms/nes/tests/");
             return;
         };
-        cpu.pc = 0xC000; // its automatic start, no PPU needed
+        // Its automatic start, no PPU needed.
+        cpu.set_registers(Registers {
+            pc: 0xC000,
+            ..cpu.registers()
+        });
         // Its results are only ever written as errors, over RAM that was 0
         // at power-on, as its log's emulator has it.
-        cpu.memory.ram.fill(0);
+        cpu.memory_mut().ram.fill(0);
         for (n, line) in log.lines().enumerate() {
             let field = |name: &str| {
                 line.split(name)
@@ -73,12 +82,13 @@ mod tests {
                 ppu_dot.trim().parse::<u16>().unwrap(),
             );
             let cycles: u32 = field("CYC:").parse().unwrap();
-            let p = (cpu.status.to_byte() & !0x10) | 0x20;
-            let have = (cpu.pc, cpu.a, cpu.x, cpu.y, p, cpu.sp);
+            let r = cpu.registers();
+            let p = (r.status.to_byte() & !0x10) | 0x20;
+            let have = (r.pc, r.a, r.x, r.y, p, r.sp);
             assert_eq!(have, want, "line {}: {line}", n + 1);
-            assert_eq!(cpu.clock, cycles, "line {}, its cycles: {line}", n + 1);
+            assert_eq!(cpu.clock(), cycles, "line {}, its cycles: {line}", n + 1);
             assert_eq!(
-                (cpu.memory.ppu.line, cpu.memory.ppu.dot),
+                (cpu.memory_mut().ppu.line, cpu.memory_mut().ppu.dot),
                 want_ppu,
                 "line {}, the PPU's dot: {line}",
                 n + 1
@@ -86,19 +96,21 @@ mod tests {
             cpu.execute(1);
         }
         assert_eq!(
-            (cpu.memory.ram[2], cpu.memory.ram[3]),
+            (cpu.memory_mut().ram[2], cpu.memory_mut().ram[3]),
             (0, 0),
             "nestest's own results, $02 and $03"
         );
     }
 
     /// A blargg test of the newer kind run: its result, and its text.
-    fn newer(cpu: &mut CPU<Nes>) -> (u8, String) {
-        let ram = |cpu: &mut CPU<Nes>, addr: u16| cpu.memory.cartridge.cpu_read(addr).unwrap_or(0);
+    fn newer(cpu: &mut Mos6502<Nes>) -> (u8, String) {
+        let ram = |cpu: &mut Mos6502<Nes>, addr: u16| {
+            cpu.memory_mut().cartridge.cpu_read(addr).unwrap_or(0)
+        };
         // Its Reset button: when it was asked for, when it was pressed, and
         // whether it's been let go, the status not yet written again.
         let (mut asked_at, mut reset_at, mut let_go) = (None, None, false);
-        while cpu.clock < 60 * CLOCK_HZ {
+        while cpu.clock() < 60 * CLOCK_HZ {
             cpu.execute(CLOCK_HZ / 100);
             let signed = [0x6001, 0x6002, 0x6003].map(|addr| ram(cpu, addr)) == [0xDE, 0xB0, 0x61];
             let status = ram(cpu, 0x6000);
@@ -111,20 +123,20 @@ mod tests {
                 (asked_at, let_go) = (None, false);
             }
             if status == 0x81 && asked_at.is_none() && !let_go {
-                asked_at = Some(cpu.clock);
+                asked_at = Some(cpu.clock());
             }
-            if asked_at.is_some_and(|at| cpu.clock - at > CLOCK_HZ / 20)
+            if asked_at.is_some_and(|at| cpu.clock() - at > CLOCK_HZ / 20)
                 && reset_at.is_none()
                 && !let_go
             {
-                reset_at = Some(cpu.clock);
-                cpu.memory.reset_button(true);
+                reset_at = Some(cpu.clock());
+                cpu.memory_mut().reset_button(true);
             }
             if reset_at.is_some() {
-                cpu.memory.reset_button(true);
+                cpu.memory_mut().reset_button(true);
             }
-            if reset_at.is_some_and(|at| cpu.clock - at > CLOCK_HZ / 10) {
-                cpu.memory.reset_button(false);
+            if reset_at.is_some_and(|at| cpu.clock() - at > CLOCK_HZ / 10) {
+                cpu.memory_mut().reset_button(false);
                 (reset_at, let_go) = (None, true);
             }
             if status < 0x80 {
@@ -146,19 +158,23 @@ mod tests {
     }
 
     /// A blargg test of 2005's run for `seconds`: its result, at `at`.
-    fn old(cpu: &mut CPU<Nes>, seconds: u32, at: usize) -> u8 {
+    fn old(cpu: &mut Mos6502<Nes>, seconds: u32, at: usize) -> u8 {
         cpu.execute(seconds * CLOCK_HZ);
-        cpu.memory.ram[at]
+        cpu.memory_mut().ram[at]
     }
 
     /// Each of `roms` run as `run` has it, `passed` its result if it
     /// passed: those that didn't, and how.
-    fn run_all(roms: &[&str], run: impl Fn(&mut CPU<Nes>) -> (bool, String)) {
+    fn run_all(roms: &[&str], run: impl Fn(&mut Mos6502<Nes>) -> (bool, String)) {
         run_all_of(Region::Ntsc, roms, run)
     }
 
     /// As `run_all`, on a NES of `region`.
-    fn run_all_of(region: Region, roms: &[&str], run: impl Fn(&mut CPU<Nes>) -> (bool, String)) {
+    fn run_all_of(
+        region: Region,
+        roms: &[&str],
+        run: impl Fn(&mut Mos6502<Nes>) -> (bool, String),
+    ) {
         let mut failed = Vec::new();
         let mut missing = 0;
         for rom in roms {
@@ -183,12 +199,12 @@ mod tests {
         );
     }
 
-    fn newer_passes(cpu: &mut CPU<Nes>) -> (bool, String) {
+    fn newer_passes(cpu: &mut Mos6502<Nes>) -> (bool, String) {
         let (status, text) = newer(cpu);
         (status == 0, format!("{status}: {text}"))
     }
 
-    fn old_passes(seconds: u32, at: usize) -> impl Fn(&mut CPU<Nes>) -> (bool, String) {
+    fn old_passes(seconds: u32, at: usize) -> impl Fn(&mut Mos6502<Nes>) -> (bool, String) {
         move |cpu| {
             let result = old(cpu, seconds, at);
             (result == 1, format!("failed check {result}"))
@@ -506,11 +522,11 @@ mod tests {
             (2, false, true),
             (900, false, false),
         ] {
-            cpu.memory.gamepad.up = up;
-            cpu.memory.gamepad.start = start;
+            cpu.memory_mut().gamepad.up = up;
+            cpu.memory_mut().gamepad.start = start;
             cpu.execute(tenths * CLOCK_HZ / 10);
         }
-        let (passed, ran) = (cpu.memory.ram[0x38], cpu.memory.ram[0x37]);
+        let (passed, ran) = (cpu.memory_mut().ram[0x38], cpu.memory_mut().ram[0x37]);
         assert!(
             ran == 147 && passed >= ACCURACY_COIN,
             "{passed} of {ran}, not {ACCURACY_COIN}"

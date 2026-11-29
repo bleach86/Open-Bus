@@ -626,7 +626,7 @@ pub const CHOICES: [(&str, &[&str]); 7] = [
     ("port2", &["controller", "zapper"]),
     ("ram", &["ones", "zeros", "random"]),
     ("memory", &["512", "1024", "1536", "2048"]),
-    ("cpu", &["65c02", "65c816"]),
+    ("cpu", &["w65c02", "65c816"]),
     ("resume", &["on", "off"]),
 ];
 

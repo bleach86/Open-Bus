@@ -10,8 +10,10 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::cpu::Cpu;
+    use crate::cpu::FULL_SPEED;
     use crate::cpu::bus::Bus;
-    use crate::cpu::{CPU, Variant};
+    use crate::cpu::mos6502::{Mos6502, Variant};
     use crate::host::display::Joystick;
     use crate::host::machine::{Input, Machine};
     use crate::machines::apple2::disk_image::Disk;
@@ -418,38 +420,38 @@ mod tests {
     /// A IIe from its own ROMs, enhanced (its 65C02) or the first (its
     /// 6502), reset with the Solid-Apple key held if `self_test`; None
     /// without them.
-    fn iie(enhanced: bool, self_test: bool) -> Option<CPU<Apple2>> {
+    fn iie(enhanced: bool, self_test: bool) -> Option<Mos6502<Apple2>> {
         let names = if enhanced { ENHANCED_ROMS } else { ROMS };
         let [cd, ef, characters] = names.map(|name| std::fs::read(dir().join(name)).ok());
         let apple = Apple2::new_iie(&cd?, &ef?, characters?);
-        let mut cpu = CPU::with_bus(apple);
-        cpu.variant = if enhanced {
+        let variant = if enhanced {
             Variant::Synertek65C02
         } else {
             Variant::Nmos6502
         };
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, variant, FULL_SPEED);
         // The Solid-Apple key held if `self_test`, for the self-test.
         let joystick = Joystick {
             buttons: [false, self_test, false],
             ..Joystick::CENTRED
         };
-        cpu.memory.input(Input {
+        cpu.memory_mut().input(Input {
             joystick,
             ..Input::default()
         });
-        cpu.memory.reset_button(true);
+        cpu.memory_mut().reset_button(true);
         cpu.reset();
         cpu.execute(3 * CYCLES_PER_FRAME); // RESET held, as the key is
-        cpu.memory.reset_button(false);
+        cpu.memory_mut().reset_button(false);
         Some(cpu)
     }
 
     /// Run until a line on the screen has `text`, for up to `seconds`.
-    fn run_until(cpu: &mut CPU<Apple2>, text: &str, seconds: u32) -> bool {
-        let until = cpu.clock + seconds * CLOCK_HZ;
-        let shown = |cpu: &CPU<Apple2>| cpu.memory.text().iter().any(|line| line.contains(text));
-        while !shown(cpu) && cpu.clock < until {
+    fn run_until(cpu: &mut Mos6502<Apple2>, text: &str, seconds: u32) -> bool {
+        let until = cpu.clock() + seconds * CLOCK_HZ;
+        let shown =
+            |cpu: &Mos6502<Apple2>| cpu.memory().text().iter().any(|line| line.contains(text));
+        while !shown(cpu) && cpu.clock() < until {
             cpu.execute(100_000);
         }
         shown(cpu)
@@ -470,18 +472,18 @@ mod tests {
             assert!(
                 run_until(&mut cpu, passed, 60),
                 "{model}: no {passed}: {:#?}",
-                cpu.memory.text()
+                cpu.memory_mut().text()
             );
         }
     }
 
     /// The keys typed, each when the last has been taken.
-    fn type_in(cpu: &mut CPU<Apple2>, keys: &[u8]) {
+    fn type_in(cpu: &mut Mos6502<Apple2>, keys: &[u8]) {
         for &key in keys {
-            while cpu.memory.keyboard & 0x80 != 0 {
+            while cpu.memory_mut().keyboard & 0x80 != 0 {
                 cpu.execute(1_000);
             }
-            cpu.memory.press(key);
+            cpu.memory_mut().press(key);
         }
     }
 
@@ -491,12 +493,20 @@ mod tests {
             eprintln!("IIe test: no IIe ROMs in roms/apple2/");
             return;
         };
-        assert!(run_until(&mut cpu, "]", 10), "{:#?}", cpu.memory.text());
+        assert!(
+            run_until(&mut cpu, "]", 10),
+            "{:#?}",
+            cpu.memory_mut().text()
+        );
         // Typed as fast as BASIC takes it, no faster: all of it there.
-        cpu.memory
+        cpu.memory_mut()
             .type_text("10 FOR I = 1 TO 3\n20 PRINT I * 7\n30 NEXT\nLIST\nRUN\n");
-        assert!(run_until(&mut cpu, "21", 10), "{:#?}", cpu.memory.text());
-        let copied = cpu.memory.screen_text().unwrap();
+        assert!(
+            run_until(&mut cpu, "21", 10),
+            "{:#?}",
+            cpu.memory_mut().text()
+        );
+        let copied = cpu.memory_mut().screen_text().unwrap();
         let lines: Vec<&str> = copied.lines().collect();
         // As LIST has them, a space before each.
         for line in [" 10  FOR I = 1 TO 3", " 20  PRINT I * 7", " 30  NEXT"] {
@@ -511,7 +521,7 @@ mod tests {
 
     /// The enhanced IIe, with the Disk II, `disk` in drive 1, reset; None
     /// without the ROMs or the disk.
-    fn booting(disk: &str) -> Option<CPU<Apple2>> {
+    fn booting(disk: &str) -> Option<Mos6502<Apple2>> {
         let read = |name: &str| std::fs::read(dir().join(name)).ok();
         let mut card = Disk2::new(
             read("disk2-p5-341-0027.bin")?,
@@ -520,7 +530,7 @@ mod tests {
         .unwrap();
         card.drives[0].disk = Some(Disk::open(&dir().join(disk)).ok()?);
         let mut cpu = iie(true, false)?;
-        cpu.memory.disk2 = Some(card);
+        cpu.memory_mut().disk2 = Some(card);
         cpu.reset();
         Some(cpu)
     }
@@ -534,17 +544,20 @@ mod tests {
         assert!(
             run_until(&mut cpu, "DOS VERSION 3.3", 10),
             "DOS 3.3 not up: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         cpu.execute(CLOCK_HZ);
         type_in(&mut cpu, b"PR#3\rCATALOG\r");
         assert!(
             run_until(&mut cpu, "A 003 HELLO", 5),
             "no catalog: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
-        assert!(cpu.memory.iie.as_ref().unwrap().col80, "not 80 columns");
-        let text = cpu.memory.text();
+        assert!(
+            cpu.memory_mut().iie.as_ref().unwrap().col80,
+            "not 80 columns"
+        );
+        let text = cpu.memory_mut().text();
         assert!(
             text.iter().all(|line| line.len() == 80),
             "lines not 80 columns"
@@ -570,30 +583,30 @@ mod tests {
         assert!(
             run_until(&mut cpu, asked, 20),
             "the program disk not asked for: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         // 128K: the desktop the auxiliary 64K makes.
         assert!(
-            cpu.memory
+            cpu.memory_mut()
                 .text()
                 .iter()
                 .any(|line| line.contains("56K Avail.")),
             "not 56K: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
-        cpu.memory.disk2.as_mut().unwrap().drives[0].disk = Some(program);
+        cpu.memory_mut().disk2.as_mut().unwrap().drives[0].disk = Some(program);
         type_in(&mut cpu, b"\r");
         // Today's date asked: its own taken.
         assert!(
             run_until(&mut cpu, "Type today's date or press Return", 20),
             "no date asked: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         type_in(&mut cpu, b"\r");
         assert!(
             run_until(&mut cpu, "Main Menu", 10),
             "no main menu: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
     }
 }

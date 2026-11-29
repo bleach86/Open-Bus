@@ -7,7 +7,10 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
+    use crate::cpu::mos6502::Mos6502;
+    use crate::cpu::mos6502::Variant;
+    use crate::cpu::{DEFAULT_CLOCK_HZ, FULL_SPEED};
     use crate::host::display::{Display, Key};
     use crate::host::run::Host;
     use crate::machines::apple2::disk_image::Disk;
@@ -89,13 +92,17 @@ mod tests {
         apple.disks = paths.to_vec();
         apple.change_disk(0);
         let state = std::env::temp_dir().join("cpu_emu_no_state");
-        let mut host = Host::new(CPU::with_bus(apple), Box::new(Keys(window.clone())), state);
+        let mut host = Host::new(
+            Mos6502::with_bus(apple, Variant::Nmos6502, DEFAULT_CLOCK_HZ),
+            Box::new(Keys(window.clone())),
+            state,
+        );
         // Each key seen as a frame ends.
-        let press = |host: &mut Host<Apple2>, key: u8| {
+        let press = |host: &mut Host<Mos6502<Apple2>>, key: u8| {
             window.borrow_mut().0.push(key);
             host.frame();
         };
-        let in_drives = |host: &Host<Apple2>| host.cpu.memory.in_drive;
+        let in_drives = |host: &Host<Mos6502<Apple2>>| host.cpu.memory().in_drive;
         host.frame();
         assert_eq!(in_drives(&host), [Some(0), None]);
         assert!(
@@ -136,7 +143,7 @@ mod tests {
             [Some(2), Some(1)],
             "drive 1, past drive 2's"
         );
-        let disk = host.cpu.memory.disk2.as_ref().unwrap().drives[0]
+        let disk = host.cpu.memory_mut().disk2.as_ref().unwrap().drives[0]
             .disk
             .as_ref()
             .unwrap();
@@ -149,7 +156,7 @@ mod tests {
         // Written, a disk is saved as it's taken out.
         let saved = image("saved", 0);
         std::fs::remove_file(&saved).unwrap();
-        let disk = host.cpu.memory.disk2.as_mut().unwrap().drives[0]
+        let disk = host.cpu.memory_mut().disk2.as_mut().unwrap().drives[0]
             .disk
             .as_mut()
             .unwrap();
@@ -168,20 +175,21 @@ mod tests {
     }
 
     /// The keys typed, each when the last has been taken.
-    fn type_in(cpu: &mut CPU<Apple2>, keys: &[u8]) {
+    fn type_in(cpu: &mut Mos6502<Apple2>, keys: &[u8]) {
         for &key in keys {
-            while cpu.memory.keyboard & 0x80 != 0 {
+            while cpu.memory_mut().keyboard & 0x80 != 0 {
                 cpu.execute(1_000);
             }
-            cpu.memory.press(key);
+            cpu.memory_mut().press(key);
         }
     }
 
     /// Run until a line on the screen has `text`, for up to `seconds`.
-    fn run_until(cpu: &mut CPU<Apple2>, text: &str, seconds: u32) -> bool {
-        let until = cpu.clock + seconds * CLOCK_HZ;
-        let shown = |cpu: &CPU<Apple2>| cpu.memory.text().iter().any(|line| line.contains(text));
-        while !shown(cpu) && cpu.clock < until {
+    fn run_until(cpu: &mut Mos6502<Apple2>, text: &str, seconds: u32) -> bool {
+        let until = cpu.clock() + seconds * CLOCK_HZ;
+        let shown =
+            |cpu: &Mos6502<Apple2>| cpu.memory().text().iter().any(|line| line.contains(text));
+        while !shown(cpu) && cpu.clock() < until {
             cpu.execute(100_000);
         }
         shown(cpu)
@@ -204,13 +212,12 @@ mod tests {
         card.drives[1].disk = Some(Disk::from_dsk(&master).unwrap());
         let mut apple = Apple2::new(rom);
         apple.disk2 = Some(card);
-        let mut cpu = CPU::with_bus(apple);
-        cpu.clock_hz = u32::MAX; // as fast as it goes
+        let mut cpu = Mos6502::with_bus(apple, Variant::Nmos6502, FULL_SPEED);
         cpu.reset();
         assert!(
             run_until(&mut cpu, "DOS VERSION 3.3", 10),
             "DOS 3.3 not up: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         cpu.execute(CLOCK_HZ); // to the prompt
 
@@ -219,15 +226,15 @@ mod tests {
         assert!(
             run_until(&mut cpu, " BOOT13", 10),
             "drive 2's catalog: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         type_in(&mut cpu, b" ");
         assert!(
             run_until(&mut cpu, " TEST", 10),
             "TEST not on drive 2's disk: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
-        let card = cpu.memory.disk2.as_ref().unwrap();
+        let card = cpu.memory_mut().disk2.as_ref().unwrap();
         assert!(
             card.drives[1].disk.as_ref().unwrap().written,
             "drive 2's disk not written"
@@ -241,12 +248,15 @@ mod tests {
         assert!(
             run_until(&mut cpu, " BOOT13", 10),
             "drive 1's catalog: {:#?}",
-            cpu.memory.text()
+            cpu.memory_mut().text()
         );
         type_in(&mut cpu, b" ");
         cpu.execute(CLOCK_HZ);
         assert!(
-            !cpu.memory.text().iter().any(|line| line.contains(" TEST")),
+            !cpu.memory_mut()
+                .text()
+                .iter()
+                .any(|line| line.contains(" TEST")),
             "TEST on drive 1's disk"
         );
     }

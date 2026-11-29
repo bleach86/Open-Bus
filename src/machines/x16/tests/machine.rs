@@ -11,8 +11,9 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::CPU;
+    use crate::cpu::Cpu;
     use crate::cpu::bus::Bus;
+    use crate::cpu::mos6502::Mos6502;
     use crate::host::clock;
     use crate::host::display::{Gamepad, Key, Pointer, Scancode};
     use crate::host::files;
@@ -35,7 +36,7 @@ mod tests {
     }
 
     /// The X16 with its ROM, if there's one in roms/x16/.
-    fn booting() -> Option<CPU<X16>> {
+    fn booting() -> Option<Mos6502<X16>> {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(x16::ROM_FOLDER);
         let rom = std::fs::read_dir(&folder)
             .ok()?
@@ -49,14 +50,14 @@ mod tests {
         Some(x16::build(&rom.to_string_lossy(), None, None).unwrap())
     }
 
-    fn frames(cpu: &mut CPU<X16>, frames: usize) {
+    fn frames(cpu: &mut Mos6502<X16>, frames: usize) {
         pointed(cpu, frames, Pointer::default());
     }
 
     /// `frames` frames, the host's pointer as `pointer`.
-    fn pointed(cpu: &mut CPU<X16>, frames: usize, pointer: Pointer) {
+    fn pointed(cpu: &mut Mos6502<X16>, frames: usize, pointer: Pointer) {
         for _ in 0..frames {
-            cpu.memory.input(Input {
+            cpu.memory_mut().input(Input {
                 pointer,
                 ..Input::default()
             });
@@ -113,9 +114,9 @@ mod tests {
         };
         for kb in [512, 1024, 1536, 2048] {
             let mut cpu = x16::build(&rom.to_string_lossy(), None, None).unwrap();
-            cpu.memory.set_ram_kb(kb).unwrap();
+            cpu.memory_mut().set_ram_kb(kb).unwrap();
             frames(&mut cpu, 200);
-            let text = cpu.memory.screen_text().unwrap_or_default();
+            let text = cpu.memory_mut().screen_text().unwrap_or_default();
             assert!(
                 text.contains(&format!("{kb}K HIGH RAM")),
                 "{kb}K, the screen:\n{text}"
@@ -321,11 +322,11 @@ mod tests {
         let program: String = (1..=100)
             .map(|n| format!("{n}0 print \"line {n} of a long program\"\n"))
             .collect();
-        cpu.memory.type_text(&format!("{program}run\n"));
+        cpu.memory_mut().type_text(&format!("{program}run\n"));
         frames(&mut cpu, 600);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(
-            cpu.memory.pasting.is_empty(),
+            cpu.memory_mut().pasting.is_empty(),
             "ten seconds: all of it taken"
         );
         assert!(
@@ -338,12 +339,12 @@ mod tests {
     fn it_boots_to_basic_and_basic_is_typed_to() {
         let Some(mut cpu) = booting() else { return };
         frames(&mut cpu, 300);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.contains("COMMANDER X16 BASIC"), "the screen:\n{text}");
         assert!(text.ends_with("READY."), "the screen:\n{text}");
-        cpu.memory.type_text("print 6*7\n");
+        cpu.memory_mut().type_text("print 6*7\n");
         frames(&mut cpu, 120);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(
             text.ends_with("PRINT 6*7\n 42\n\nREADY."),
             "the screen:\n{text}"
@@ -354,10 +355,10 @@ mod tests {
     fn mouse_1_shows_the_kernals_pointer_a_sprite() {
         let Some(mut cpu) = booting() else { return };
         frames(&mut cpu, 300);
-        cpu.memory.type_text("mouse 1\n");
+        cpu.memory_mut().type_text("mouse 1\n");
         frames(&mut cpu, 120);
         // Sprite 0, at the middle: its tip white, black inside, on blue.
-        let picture = cpu.memory.picture().pixels;
+        let picture = cpu.memory_mut().picture().pixels;
         let at = |x: usize, y: usize| picture[y * 640 + x];
         assert_eq!(
             [at(318, 239), at(319, 239), at(320, 240), at(321, 242)],
@@ -369,10 +370,10 @@ mod tests {
     fn the_hosts_pointer_moves_the_mouse_and_clicks_its_buttons() {
         let Some(mut cpu) = booting() else { return };
         frames(&mut cpu, 300);
-        cpu.memory.type_text("mouse 1\n");
+        cpu.memory_mut().type_text("mouse 1\n");
         frames(&mut cpu, 120);
-        let sprite_0 = |cpu: &CPU<X16>| {
-            let byte = |n: usize| cpu.memory.vera.peek(0x1FC00 + n) as u16;
+        let sprite_0 = |cpu: &Mos6502<X16>| {
+            let byte = |n: usize| cpu.memory().vera.peek(0x1FC00 + n) as u16;
             (byte(2) | byte(3) << 8, byte(4) | byte(5) << 8)
         };
         assert_eq!(sprite_0(&cpu), (319, 239), "the middle");
@@ -387,9 +388,9 @@ mod tests {
         pointed(&mut cpu, 2, at(700.0, 70.0, false));
         assert_eq!(sprite_0(&cpu).0, 639, "past the edge: at it");
         pointed(&mut cpu, 2, at(700.0, 70.0, true));
-        cpu.memory.type_text("print mb\n");
+        cpu.memory_mut().type_text("print mb\n");
         pointed(&mut cpu, 60, at(700.0, 70.0, true));
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(
             text.ends_with(" 1\n\nREADY."),
             "MB, its left button:\n{text}"
@@ -415,11 +416,11 @@ mod tests {
         }
         let mut cpu = x16::build(&rom.to_string_lossy(), image.to_str(), None).unwrap();
         frames(&mut cpu, 300);
-        cpu.memory.type_text("10 print 6*7\nsave\"answer\"\n");
+        cpu.memory_mut().type_text("10 print 6*7\nsave\"answer\"\n");
         frames(&mut cpu, 200);
-        cpu.memory.type_text("new\nload\"answer\"\nrun\n");
+        cpu.memory_mut().type_text("new\nload\"answer\"\nrun\n");
         frames(&mut cpu, 200);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.ends_with("RUN\n 42\n\nREADY."), "the screen:\n{text}");
         std::fs::remove_file(&image).unwrap();
     }
@@ -438,7 +439,7 @@ mod tests {
         std::fs::write(&card, image).unwrap();
         let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 300);
-        cpu.memory
+        cpu.memory_mut()
             .type_text("dos\"md:saves\"\n10 print 6*7\nsave\"answer\"\nsave\"//saves/:deeper\"\n");
         frames(&mut cpu, 300);
         files::all_saved();
@@ -456,7 +457,7 @@ mod tests {
             names,
             ["ANSWER", "BIG.BIN", "SAVES/DEEPER"],
             "{:?}",
-            cpu.memory.screen_text()
+            cpu.memory_mut().screen_text()
         );
         assert_eq!(on[1].1, big);
         assert_eq!(on[0].1, on[2].1, "the same program");
@@ -467,11 +468,11 @@ mod tests {
     fn its_screen_is_read_as_iso_8859_in_iso_mode() {
         let Some(mut cpu) = booting() else { return };
         frames(&mut cpu, 300);
-        cpu.memory.type_text("print chr$(15);\n");
+        cpu.memory_mut().type_text("print chr$(15);\n");
         frames(&mut cpu, 60);
-        cpu.memory.type_text("print 6*7\n");
+        cpu.memory_mut().type_text("print 6*7\n");
         frames(&mut cpu, 60);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.ends_with(" 42\n\nREADY."), "the screen:\n{text}");
     }
 
@@ -479,11 +480,11 @@ mod tests {
     fn its_clock_is_the_hosts_time_as_basic_has_it() {
         let Some(mut cpu) = booting() else { return };
         frames(&mut cpu, 300);
-        cpu.memory.type_text("print da$\n");
+        cpu.memory_mut().type_text("print da$\n");
         frames(&mut cpu, 60);
         let now = clock::now();
         let date = format!("{}{:02}{:02}", now.year, now.month, now.day);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.contains(&date), "{date}, the screen:\n{text}");
     }
 
@@ -512,35 +513,35 @@ mod tests {
     fn a_held_key_is_held_for_the_kernals_keyboard_joystick() {
         let Some(mut cpu) = booting() else { return };
         frames(&mut cpu, 300);
-        cpu.memory.type_text(
+        cpu.memory_mut().type_text(
             "10 if joy(0)<>1 then 10\n20 print joy(0):if joy(0)=1 then 20\n30 print \"up\"\nrun\n",
         );
         // Return, typing RUN, is START for a moment: past that, waiting.
         frames(&mut cpu, 300);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.ends_with("RUN"), "waiting for RIGHT:\n{text}");
         let right = Scancode(0x4F);
-        cpu.memory.key_change(right, true);
+        cpu.memory_mut().key_change(right, true);
         frames(&mut cpu, 30);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.ends_with(" 1"), "RIGHT, 1, held:\n{text}");
-        cpu.memory.key_change(right, false);
+        cpu.memory_mut().key_change(right, false);
         frames(&mut cpu, 30);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.ends_with(" 1\nUP\n\nREADY."), "let go:\n{text}");
     }
 
     #[test]
     fn psgnote_plays_its_note_at_its_pitch() {
         let Some(mut cpu) = booting() else { return };
-        cpu.memory.sound_on();
+        cpu.memory_mut().sound_on();
         frames(&mut cpu, 300);
-        cpu.memory.type_text("psgnote 1,$4a\n");
+        cpu.memory_mut().type_text("psgnote 1,$4a\n");
         frames(&mut cpu, 60);
-        cpu.memory.sound().clear();
+        cpu.memory_mut().sound().clear();
         frames(&mut cpu, 60);
         // A second's samples, left and right, at 48 kHz: A4, 440 Hz.
-        let samples = std::mem::take(cpu.memory.sound());
+        let samples = std::mem::take(cpu.memory_mut().sound());
         assert!(
             (95_000..97_000).contains(&samples.len()),
             "{} samples",
@@ -561,13 +562,13 @@ mod tests {
     #[test]
     fn fmnote_plays_its_note_on_the_ym2151() {
         let Some(mut cpu) = booting() else { return };
-        cpu.memory.sound_on();
+        cpu.memory_mut().sound_on();
         frames(&mut cpu, 300);
-        cpu.memory.type_text("fmnote 0,$4a\n");
+        cpu.memory_mut().type_text("fmnote 0,$4a\n");
         frames(&mut cpu, 30);
-        cpu.memory.sound().clear();
+        cpu.memory_mut().sound().clear();
         frames(&mut cpu, 60);
-        let samples = std::mem::take(cpu.memory.sound());
+        let samples = std::mem::take(cpu.memory_mut().sound());
         let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
         let loudest = left
             .iter()
@@ -602,20 +603,20 @@ mod tests {
         x16::make_card(&folder, &card).unwrap();
         let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 400);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.contains("CARD OK\n\nREADY."), "the screen:\n{text}");
-        cpu.memory.type_text("dos\"$\"\n");
+        cpu.memory_mut().type_text("dos\"$\"\n");
         frames(&mut cpu, 100);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(
             text.contains("\"HELLO WORLD.PRG\""),
             "its long name:\n{text}"
         );
         // Saved to, and loaded back: written in its 32K clusters.
-        cpu.memory
+        cpu.memory_mut()
             .type_text("new\n10 print 6*7\nsave\"answer\"\nnew\nload\"answer\"\nrun\n");
         frames(&mut cpu, 300);
-        let text = cpu.memory.screen_text().unwrap_or_default();
+        let text = cpu.memory_mut().screen_text().unwrap_or_default();
         assert!(text.ends_with("RUN\n 42\n\nREADY."), "the screen:\n{text}");
         std::fs::remove_dir_all(&folder).unwrap();
         std::fs::remove_file(&card).unwrap();
@@ -687,9 +688,9 @@ mod tests {
         std::fs::write(&card, x16::card::card(&files, clock::now()).unwrap()).unwrap();
         let mut cpu = x16::build(&rom.to_string_lossy(), card.to_str(), None).unwrap();
         frames(&mut cpu, 300);
-        cpu.memory.type_text("load\"fxtest.prg\"\nrun\n");
-        let done = |cpu: &mut CPU<X16>| {
-            let text = cpu.memory.screen_text().unwrap_or_default();
+        cpu.memory_mut().type_text("load\"fxtest.prg\"\nrun\n");
+        let done = |cpu: &mut Mos6502<X16>| {
+            let text = cpu.memory_mut().screen_text().unwrap_or_default();
             text.contains("FXTEST DONE 272")
         };
         for _ in 0..30 {
@@ -702,12 +703,14 @@ mod tests {
         assert!(
             done(&mut cpu),
             "the screen:\n{}",
-            cpu.memory.screen_text().unwrap_or_default()
+            cpu.memory_mut().screen_text().unwrap_or_default()
         );
         let differing: Vec<&str> = FX_REGIONS
             .iter()
             .filter(|&&(_, from, to, crc)| {
-                let drawn: Vec<u8> = (from..to).map(|at| cpu.memory.vera.peek(at)).collect();
+                let drawn: Vec<u8> = (from..to)
+                    .map(|at| cpu.memory_mut().vera.peek(at))
+                    .collect();
                 crc32(&drawn) != crc
             })
             .map(|&(name, ..)| name)
