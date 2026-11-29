@@ -348,7 +348,7 @@ with a mouse, or a light gun's aim.
 
 [`.github/workflows/check.yml`](../.github/workflows/check.yml) runs these on
 every push and pull request: formatting, clippy (no warnings allowed), the tests (with Klaus Dormann's,
-fetched), the WebAssembly build, and a check of the desktop app.
+and the X16's R49 ROM, fetched), the WebAssembly build, and a check of the desktop app.
 
 ## Releases
 

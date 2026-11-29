@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fetch Tom Harte's 65C816 tests (SingleStepTests/65816, MIT, not part of
 # this repository) into target/harte/65816/, where
-# `cargo test --release harte_65816` runs them against the 65C816. Each
+# `cargo test --release harte_65816 -- --ignored` runs them against the
+# 65C816. Each
 # opcode has two files, one in emulation mode (XX.e) and one in native
 # mode (XX.n), each 10,000 cases (MVN and MVP 200). Each JSON becomes a
 # line a case, so the test reads it without a JSON parser:
@@ -44,4 +45,4 @@ PY
         rm $name.json
     done
 done
-echo "target/harte/65816: ready; cargo test --release harte_65816"
+echo "target/harte/65816: ready; cargo test --release harte_65816 -- --ignored"
