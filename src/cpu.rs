@@ -72,7 +72,7 @@ impl StatusRegister {
     }
 }
 
-const DEFAULT_CLOCK_HZ: u32 = 8_000_000; // 8 MHz
+pub(crate) const DEFAULT_CLOCK_HZ: u32 = 8_000_000; // 8 MHz
 const PACES_PER_SECOND: u64 = 2_000; // check every 0.5 ms of emulated time
 
 /// The 6502, wired to its bus: the machine around it. Plain CPU is this

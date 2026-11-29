@@ -78,6 +78,64 @@ pub trait Bus {
     fn trap(&mut self, _registers: &mut Registers) -> bool {
         false
     }
+
+    /// A 65C816's read: all 24 bits of its address, the bank byte with
+    /// them, and what its other pins say of the cycle (`Signals`). Every
+    /// cycle is one, the 816's internal ones too: on those VDA and VPA are
+    /// both low and the address is whatever it left there, but RWB is
+    /// high, so a board that doesn't look at VDA and VPA reads it all the
+    /// same. As one that doesn't latch the bank byte either has it, the
+    /// X16 says: the 16 bits, as `read`.
+    fn read_long(&mut self, addr: u32, _signals: Signals) -> u8 {
+        self.read(addr as u16)
+    }
+
+    /// A 65C816's write, as `read_long`.
+    fn write_long(&mut self, addr: u32, value: u8, _signals: Signals) {
+        self.write(addr as u16, value)
+    }
+
+    /// The 65C816's ABORTB, pulled by the machine: the instruction under
+    /// way finishes its cycles, its writes made, but its registers are as
+    /// they were before it, and the abort interrupt is taken, the aborted
+    /// instruction's address pushed to go back to.
+    fn abort(&self) -> bool {
+        false
+    }
+}
+
+/// What a 65C816's pins say of a cycle, besides its address, data and
+/// RWB: VDA, a valid data address; VPA, a valid program address (both, an
+/// opcode fetch, the 6502's SYNC); VPB, a vector being pulled; MLB, the
+/// bus locked for a read-modify-write; E, emulation mode; and M and X, as
+/// its MX pin has them through the cycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Signals(pub u8);
+
+impl Signals {
+    pub const VDA: u8 = 0x01;
+    pub const VPA: u8 = 0x02;
+    pub const VPB: u8 = 0x04;
+    pub const ML: u8 = 0x08;
+    pub const E: u8 = 0x10;
+    pub const M: u8 = 0x20;
+    pub const X: u8 = 0x40;
+
+    pub fn vda(self) -> bool {
+        self.0 & Self::VDA != 0
+    }
+
+    pub fn vpa(self) -> bool {
+        self.0 & Self::VPA != 0
+    }
+
+    pub fn vpb(self) -> bool {
+        self.0 & Self::VPB != 0
+    }
+
+    pub fn ml(self) -> bool {
+        self.0 & Self::ML != 0
+    }
 }
 
 /// The CPU's registers, as a routine the machine does itself has them.
