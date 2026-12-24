@@ -8,6 +8,8 @@ pub mod cpu;
 pub mod chips {
     pub mod acia6551;
     pub mod ay38910;
+    pub mod fm;
+    pub mod opll;
     pub mod pokey;
     pub mod riot6532;
     pub mod tia_sound;
@@ -19,6 +21,7 @@ pub mod chips {
     mod tests {
         mod acia6551;
         mod ay38910;
+        mod opll;
         mod pokey;
         mod riot6532;
         mod uart16550;

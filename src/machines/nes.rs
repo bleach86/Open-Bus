@@ -256,7 +256,8 @@ impl Nes {
     }
 
     /// A NES of `region`.
-    pub fn of(cartridge: Cartridge, region: Region) -> Self {
+    pub fn of(mut cartridge: Cartridge, region: Region) -> Self {
+        cartridge.set_cpu_hz(region.clock_hz());
         Nes {
             famicom: false,
             ram: vec![0xFF; 0x800],

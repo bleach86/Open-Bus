@@ -1,5 +1,6 @@
 //! Konami's VRCs: VRC2 and VRC4, mappers 21, 22, 23 and 25; VRC1, 75;
-//! VRC3, 73; and VRC6, 24 and 26, with its sound. As Mesen has them.
+//! VRC3, 73; VRC6, 24 and 26, with its sound; and VRC7, 85, with its FM
+//! sound. As Mesen has them.
 //!
 //! Its registers are in four 4K blocks from $8000 up, four in each, which
 //! of the four by two of the CPU's address lines, wired to the chip's A0 and
@@ -51,6 +52,18 @@
 //! them all, bits 1 and 2 shift their periods 4 or 8 bits right. The
 //! pulses' volumes and the sawtooth's accumulator's top 5 bits are added.
 //!
+//! VRC7's, two registers to each 4K block, which of the two by A4 (VRC7a,
+//! submapper 2) or A3 (VRC7b, submapper 1), or by either, ORed, if the
+//! header doesn't say; with A5 set, none of them. $8000, $8010 and $9000,
+//! the 8K banks at $8000, $A000 and $C000, the last fixed at $E000; $A000
+//! to $D010, its eight 1K banks of CHR. $E000: bits 0 and 1, the
+//! nametables, vertical, horizontal, or one screen or the other; bit 6
+//! holds its sound in reset, silent, its writes lost; bit 7, its PRG RAM's
+//! enable. Its IRQ as VRC4's: $E010 its latch, $F000 its control, $F010
+//! acknowledging. Its sound's an OPLL, $9010 its address and $9030 its
+//! data, clocked by its own 3.58 MHz, a sample each 72 of it (each 36 CPU
+//! cycles, on an NTSC console), mixed as Mesen mixes it.
+//!
 //! VRC3's: a 16K bank at $8000 ($F000, bits 0 to 2), the last fixed, and
 //! 8K of CHR RAM; its IRQ's 16 bits of latch, a nibble each at $8000 to
 //! $B000; $C000 its control, as VRC4's, bit 2 counting in only its low 8
@@ -58,6 +71,7 @@
 //! cycles up, and going past the top it's reloaded and the IRQ line held.
 
 use super::cartridge::Mirroring;
+use crate::chips::opll::Opll;
 use serde::{Deserialize, Serialize};
 
 /// How a board has the chip's A0 and A1 wired, and so which VRC it is.
@@ -629,5 +643,140 @@ impl Vrc3 {
     /// Whether its IRQ line's held.
     pub fn irq(&self) -> bool {
         self.held
+    }
+}
+
+/// The VRC7's own clock, its sound's: a 3.58 MHz ceramic oscillator, and
+/// its clocks to a sample.
+const VRC7_CLOCK_HZ: u32 = 3_579_545;
+const VRC7_CLOCKS_A_SAMPLE: u32 = 72;
+
+/// VRC7's registers: which address line picks a block's second register
+/// (A3, A4, or either); its 8K banks, its CHR registers, its control; its
+/// IRQ; its sound, and its clock's count against the CPU's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Vrc7 {
+    line: u16,
+    prg: [u8; 3],
+    chr: [u8; 8],
+    control: u8,
+    irq: Irq,
+    sound: Opll,
+    cpu_hz: u32,
+    clock: u32,
+}
+
+impl Vrc7 {
+    /// As its `submapper` says it's wired: 1, VRC7b, A3; 2, VRC7a, A4;
+    /// either, if it doesn't say. On an NTSC console, till it's told.
+    pub fn new(submapper: u8) -> Vrc7 {
+        Vrc7 {
+            line: match submapper {
+                1 => 0x08,
+                2 => 0x10,
+                _ => 0x18,
+            },
+            prg: [0; 3],
+            chr: [0; 8],
+            control: 0,
+            irq: Irq::default(),
+            sound: Opll::vrc7(),
+            cpu_hz: super::CLOCK_HZ,
+            clock: 0,
+        }
+    }
+
+    /// The CPU's clock, which its own's counted against.
+    pub fn set_cpu_hz(&mut self, cpu_hz: u32) {
+        self.cpu_hz = cpu_hz;
+    }
+
+    /// A write to `addr`, $8000 up: the nametables, if they're written.
+    pub fn write(&mut self, addr: u16, value: u8) -> Option<Mirroring> {
+        match addr & 0xF038 {
+            0x9010 | 0x9030 => {
+                if self.control & 0x40 == 0 {
+                    if addr & 0x20 == 0 {
+                        self.sound.write_address(value);
+                    } else {
+                        self.sound.write_data(value);
+                    }
+                }
+                return None;
+            }
+            // A5's only the sound's.
+            _ if addr & 0x20 != 0 => return None,
+            _ => {}
+        }
+        let second = (addr & self.line != 0) as usize;
+        match (addr & 0xF000, second) {
+            (0x8000, _) => self.prg[second] = value & 0x3F,
+            (0x9000, 0) => self.prg[2] = value & 0x3F,
+            (block @ 0xA000..=0xD000, _) => {
+                self.chr[((block as usize >> 12) - 0xA) * 2 + second] = value;
+            }
+            (0xE000, 0) => {
+                self.control = value;
+                if value & 0x40 != 0 {
+                    self.sound.reset();
+                }
+                return Some(
+                    [
+                        Mirroring::Vertical,
+                        Mirroring::Horizontal,
+                        Mirroring::SingleLower,
+                        Mirroring::SingleUpper,
+                    ][(value & 3) as usize],
+                );
+            }
+            (0xE000, _) => self.irq.latch = value,
+            (0xF000, 0) => self.irq.control(value),
+            (0xF000, _) => self.irq.acknowledge(),
+            _ => {}
+        }
+        None
+    }
+
+    /// Which 8K of its PRG ROM `addr`, $8000 up, is in, of `banks`.
+    pub fn prg_bank(&self, addr: u16, banks: usize) -> usize {
+        match (addr - 0x8000) / 0x2000 {
+            3 => banks - 1,
+            slot => self.prg[slot as usize] as usize,
+        }
+    }
+
+    /// Which 1K of its CHR `addr` is in.
+    pub fn chr_bank(&self, addr: u16) -> usize {
+        self.chr[addr as usize >> 10 & 7] as usize
+    }
+
+    /// Whether its PRG RAM's enabled.
+    pub fn ram_on(&self) -> bool {
+        self.control & 0x80 != 0
+    }
+
+    /// A CPU cycle: its IRQ counting, and its own clock's, a sample of its
+    /// sound each 72.
+    pub fn cycle(&mut self) {
+        self.irq.cycle();
+        self.clock += VRC7_CLOCK_HZ;
+        let sample = VRC7_CLOCKS_A_SAMPLE * self.cpu_hz;
+        if self.clock >= sample {
+            self.clock -= sample;
+            self.sound.sample();
+        }
+    }
+
+    /// Whether its IRQ line's held.
+    pub fn irq(&self) -> bool {
+        self.irq.held
+    }
+
+    /// Its sound's output, as a share of the NES's own, as Mesen mixes it:
+    /// emu2413's sample, inverted, added to an APU of 5000 at full. Its
+    /// sine at full volume is 2043 where this OPLL's is 3626 (measured,
+    /// the same note on both).
+    pub fn output(&self) -> f32 {
+        self.sound.output() as f32 * (-2043.0 / 3626.0 / 5000.0)
     }
 }
