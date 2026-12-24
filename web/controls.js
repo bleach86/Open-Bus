@@ -119,8 +119,7 @@ const PLACES = {
 
 /// A button, a stick or trigger pushed, as it's printed on a pad of
 /// `labels`.
-export const say = (labels, button) =>
-    PRINTED[button]?.[LABELS.indexOf(labels)] ?? PLACES[button] ?? button;
+export const say = (labels, button) => PRINTED[button]?.[LABELS.indexOf(labels)] ?? PLACES[button] ?? button;
 
 /// What the left stick, pushed, steers: as its D-pad.
 const STICK = { up: 'lefty-', down: 'lefty+', left: 'leftx-', right: 'leftx+' };

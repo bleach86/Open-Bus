@@ -299,11 +299,7 @@ function fillControls() {
             const tab = document.createElement('button');
             const player = players.indexOf(controller);
             const whose =
-                controller === bindings.KEYBOARD
-                    ? 'Player 1'
-                    : player >= 0
-                      ? `Player ${player + 1}`
-                      : 'Not plugged in';
+                controller === bindings.KEYBOARD ? 'Player 1' : player >= 0 ? `Player ${player + 1}` : 'Not plugged in';
             tab.textContent = `${controller} · ${whose}`;
             tab.dataset.key = `controller ${controller}`;
             tab.classList.toggle('on', controller === controlsOf);
@@ -4049,7 +4045,8 @@ function giveControls() {
     gamepads.forEach((_, who) => {
         gamepads[who] = padBits(who, pads[who], keys, who === 0 ? touch : {});
     });
-    const app = (action) => pads.some((pad, who) => playerHolds(who, pad, keys, bindings.APP, action)) ||
+    const app = (action) =>
+        pads.some((pad, who) => playerHolds(who, pad, keys, bindings.APP, action)) ||
         playerHolds(0, null, keys, bindings.APP, action);
     if (app('library')) {
         page('back').click();
