@@ -64,7 +64,10 @@
 //! 5, the MMC5, and its sound: in mmc5.rs, there being so much of it.
 //!
 //! 21, 22, 23 and 25, Konami's VRC2 and VRC4; 75, VRC1; 73, VRC3; 24 and
-//! 26, VRC6, with its sound: in vrc.rs.
+//! 26, VRC6, with its sound; 85, VRC7, with its FM sound (the OPLL, in
+//! chips/opll.rs): in vrc.rs.
+//!
+//! 139, Sachen's 8259C: in sachen.rs.
 //!
 //! 20, the Famicom Disk System: not a cartridge, but it's in the slot, and
 //! all of it, in fds.rs.
@@ -250,9 +253,10 @@ use super::jaleco::Ss88006;
 use super::mmc5::{self, Mmc5};
 use super::namco163::{CHIP_RAM, Chip, Namco163};
 use super::region::Region;
+use super::sachen::Sachen8259;
 use super::sunsoft3::Sunsoft3;
 use super::taito::{Tc0190, X1};
-use super::vrc::{Vrc, Vrc1, Vrc3, Vrc6, Wiring};
+use super::vrc::{Vrc, Vrc1, Vrc3, Vrc6, Vrc7, Wiring};
 use serde::{Deserialize, Serialize};
 
 /// How the PPU's four nametables, $2000, $2400, $2800 and $2C00, are
@@ -855,6 +859,8 @@ pub enum Mapper {
     G101(G101),
     H3001(H3001),
     Sunsoft3(Sunsoft3),
+    Vrc7(Box<Vrc7>),
+    Sachen8259(Sachen8259),
 }
 
 /// Its ROMs aren't in a save state: the machine it's loaded into has
@@ -887,6 +893,9 @@ pub struct Cartridge {
     /// Whether the database knows it as a Zapper's game.
     #[serde(skip)]
     pub zapper: bool,
+    /// Whether it knows it as a game for four players, each a controller.
+    #[serde(skip)]
+    pub four_players: bool,
     /// The board its MMC3 is on: as the ROMs are, not in a save state.
     #[serde(skip)]
     pub board: Board,
@@ -1119,6 +1128,8 @@ impl Cartridge {
             32 => Mapper::G101(G101::new(submapper)),
             65 => Mapper::H3001(H3001::default()),
             67 => Mapper::Sunsoft3(Sunsoft3::default()),
+            85 => Mapper::Vrc7(Box::new(Vrc7::new(submapper))),
+            139 => Mapper::Sachen8259(Sachen8259::default()),
             _ => return Err(format!("mapper {number}, which isn't here yet")),
         };
         // The X1s' RAM, their own, all there is.
@@ -1206,6 +1217,7 @@ impl Cartridge {
             region,
             famicom: known.is_some_and(|known| known.famicom),
             zapper: known.is_some_and(|known| known.zapper),
+            four_players: known.is_some_and(|known| known.four_players),
             board,
             sprite_fetch: false,
             prg_pages: None,
@@ -1229,6 +1241,7 @@ impl Cartridge {
             region: None,
             famicom: true,
             zapper: false,
+            four_players: false,
             board: Board::Plain,
             sprite_fetch: false,
             prg_pages: None,
@@ -1241,6 +1254,14 @@ impl Cartridge {
         match &self.mapper {
             Mapper::Fds(fds) => Some(fds.crc),
             _ => None,
+        }
+    }
+
+    /// The CPU's clock, for a board with a clock of its own (VRC7's) to be
+    /// counted against.
+    pub fn set_cpu_hz(&mut self, cpu_hz: u32) {
+        if let Mapper::Vrc7(vrc7) = &mut self.mapper {
+            vrc7.set_cpu_hz(cpu_hz);
         }
     }
 
@@ -1258,6 +1279,7 @@ impl Cartridge {
             Mapper::Fds(fds) => fds.output(),
             Mapper::Namco163(namco) => namco.output(),
             Mapper::Vrc6(vrc6) => vrc6.output(),
+            Mapper::Vrc7(vrc7) => vrc7.output(),
             Mapper::Mmc5(mmc5) => mmc5.output(),
             _ => 0.0,
         }
@@ -1368,6 +1390,7 @@ impl Cartridge {
                 (*latch as usize & 0x0F) * 0x8000 + (addr & 0x7FFF)
             }
             Mapper::Caltron(caltron) => caltron.prg as usize * 0x8000 + (addr & 0x7FFF),
+            Mapper::Sachen8259(sachen) => sachen.prg_bank() * 0x8000 + (addr & 0x7FFF),
             Mapper::Vrc(vrc) => vrc.prg_bank(addr as u16, len / 0x2000) * 0x2000 + (addr & 0x1FFF),
             Mapper::Vrc1(vrc1) => {
                 vrc1.prg_bank(addr as u16, len / 0x2000) * 0x2000 + (addr & 0x1FFF)
@@ -1377,6 +1400,9 @@ impl Cartridge {
             }
             Mapper::Vrc6(vrc6) => {
                 vrc6.prg_bank(addr as u16, len / 0x2000) * 0x2000 + (addr & 0x1FFF)
+            }
+            Mapper::Vrc7(vrc7) => {
+                vrc7.prg_bank(addr as u16, len / 0x2000) * 0x2000 + (addr & 0x1FFF)
             }
             Mapper::Tc0190(taito) => {
                 taito.prg_bank(addr as u16, len / 0x2000) * 0x2000 + (addr & 0x1FFF)
@@ -1561,6 +1587,8 @@ impl Cartridge {
             Mapper::Vrc1(vrc1) => vrc1.chr_bank(addr as u16) * 0x1000 + (addr & 0x0FFF),
             Mapper::Namco163(namco) => namco.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
             Mapper::Vrc6(vrc6) => vrc6.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
+            Mapper::Vrc7(vrc7) => vrc7.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
+            Mapper::Sachen8259(sachen) => sachen.chr_bank(addr as u16) * 0x800 + (addr & 0x7FF),
             Mapper::Tc0190(taito) => taito.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
             Mapper::X1(x1) => x1.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
             Mapper::Ss88006(jaleco) => jaleco.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
@@ -1648,6 +1676,7 @@ impl Cartridge {
             Mapper::Nwc(nwc) if nwc.mmc1.prg & 0x10 != 0 => None,
             Mapper::Sunsoft4(sunsoft) if !sunsoft.ram_on => None,
             Mapper::Vrc6(vrc6) if !vrc6.ram_on() => None,
+            Mapper::Vrc7(vrc7) if !vrc7.ram_on() => None,
             Mapper::Mmc1(mmc1) if self.prg_ram.len() == 0x8000 => {
                 Some(((mmc1.chr[0] as usize >> 2) & 3) * 0x2000 + addr)
             }
@@ -1787,6 +1816,12 @@ impl Cartridge {
             self.written |= self.battery && chip_ram == 0 && addr & 0xF800 == 0x4800;
             return;
         }
+        if let (0x4100..=0x7FFF, Mapper::Sachen8259(sachen)) = (addr, &mut self.mapper) {
+            if let Some(mirroring) = sachen.write(addr, value) {
+                self.mirroring = mirroring;
+            }
+            return;
+        }
         if let (0x4020..=0x5FFF, Mapper::Nina03(banks)) = (addr, &mut self.mapper) {
             if addr & 0xE100 == 0x4100 {
                 (banks.prg, banks.chr) = ((value >> 3) & 1, value & 7);
@@ -1867,7 +1902,8 @@ impl Cartridge {
             | Mapper::Fds(_)
             | Mapper::Namco163(_)
             | Mapper::Bandai(_)
-            | Mapper::X1(_) => {}
+            | Mapper::X1(_)
+            | Mapper::Sachen8259(_) => {}
             Mapper::Uxrom(bank) | Mapper::Cnrom(bank) => *bank = value,
             Mapper::Latch(_) if self.board.register_at_6000() => {}
             Mapper::Vrc(vrc) => {
@@ -1889,13 +1925,15 @@ impl Cartridge {
             | Mapper::Ss88006(_)
             | Mapper::G101(_)
             | Mapper::H3001(_)
-            | Mapper::Sunsoft3(_) => {
+            | Mapper::Sunsoft3(_)
+            | Mapper::Vrc7(_) => {
                 let mirroring = match &mut self.mapper {
                     Mapper::Tc0190(taito) => taito.write(addr, value),
                     Mapper::Ss88006(jaleco) => jaleco.write(addr, value),
                     Mapper::G101(irem) => irem.write(addr, value),
                     Mapper::H3001(irem) => irem.write(addr, value),
                     Mapper::Sunsoft3(sunsoft) => sunsoft.write(addr, value),
+                    Mapper::Vrc7(vrc7) => vrc7.write(addr, value),
                     _ => None,
                 };
                 if let Some(mirroring) = mirroring.filter(|_| !four_screen) {
@@ -2158,6 +2196,9 @@ impl Cartridge {
             Mapper::Mmc5(mmc5) => mmc5.nametable_page(addr),
             Mapper::Vrc6(vrc6) => vrc6.table(addr) & 1,
             Mapper::X1(x1) => x1.table(addr).unwrap_or_else(|| self.mirroring.page(addr)),
+            Mapper::Sachen8259(sachen) => sachen
+                .table(addr)
+                .unwrap_or_else(|| self.mirroring.page(addr)),
             Mapper::Namco163(namco) => match namco.nametable(addr) {
                 Some(Ok(page)) => page,
                 _ => self.mirroring.page(addr),
@@ -2504,6 +2545,8 @@ impl Cartridge {
             Mapper::G101(_) => (32, "IREM G-101"),
             Mapper::H3001(_) => (65, "IREM H3001"),
             Mapper::Sunsoft3(_) => (67, "SUNSOFT-3"),
+            Mapper::Vrc7(_) => (85, "VRC7"),
+            Mapper::Sachen8259(_) => (139, "SACHEN-8259C"),
         };
         format!("MAPPER {number} {name}")
     }
@@ -2579,6 +2622,7 @@ impl Cartridge {
             Mapper::Ss88006(jaleco) => return jaleco.cycle(),
             Mapper::H3001(irem) => return irem.cycle(),
             Mapper::Sunsoft3(sunsoft) => return sunsoft.cycle(),
+            Mapper::Vrc7(vrc7) => return vrc7.cycle(),
             _ => {}
         }
         if let Mapper::Fme7(fme7) = &mut self.mapper {
@@ -2621,6 +2665,7 @@ impl Cartridge {
             Mapper::Ss88006(jaleco) => jaleco.irq(),
             Mapper::H3001(irem) => irem.irq(),
             Mapper::Sunsoft3(sunsoft) => sunsoft.irq(),
+            Mapper::Vrc7(vrc7) => vrc7.irq(),
             _ => false,
         }
     }

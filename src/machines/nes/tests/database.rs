@@ -24,6 +24,7 @@ mod tests {
                     mirroring: Some(Mirroring::Horizontal),
                     famicom: false,
                     zapper: false,
+                    four_players: false,
                 }
             ))
         );
@@ -43,6 +44,16 @@ mod tests {
         // Controller 8, a Zapper.
         let (_, zapper) = database::game("4E959173,NesNtsc,,,,0,16,8,0,0,0,0,v,8,,0,,").unwrap();
         assert!(zapper.zapper, "a Zapper's");
+        assert!(!zapper.four_players);
+        // Controller 2, a Four Score, and 3, a Famicom's adapter for four:
+        // Bomberman II, in America and in Japan.
+        for line in [
+            "1EBB5B42,NesNtsc,NES-SNROM,NES-SNROM-06,MMC1B2,1,128,0,8,8,0,0,h,2,,0,,",
+            "0C401790,Famicom,HVC-SNROM,HVC-SNROM-09,MMC1B2,1,128,0,8,8,0,0,h,3,,0,,",
+        ] {
+            let (_, four) = database::game(line).unwrap();
+            assert!(four.four_players && !four.zapper, "for four: {line}");
+        }
         // A comment, and a board known only by its UNIF name: no game.
         assert_eq!(database::game("# Mesen Game Database"), None);
         assert_eq!(

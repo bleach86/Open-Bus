@@ -93,6 +93,7 @@ const CHOICES = {
     region: ['ntsc', 'pal'],
     console: ['nes', 'famicom'],
     port2: ['controller', 'zapper'],
+    pads: ['2', '4'],
     ram: ['ones', 'zeros', 'random'],
     memory: ['512', '1024', '1536', '2048'],
     cpu: ['w65c02', '65c816'],

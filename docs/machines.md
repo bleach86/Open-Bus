@@ -86,14 +86,12 @@ games are `.fds`.
   ROMs just work.
 - **Performance mode** (Settings → NES, or `--fast`) draws a line at a time,
   for slow computers. A few raster effects won't be exact.
-- **RAM at power-on** (Settings → NES, or `--ram`) defaults to all $FF. A few
-  games behave differently with other values, as they do on real consoles.
+- **RAM at power-on** (Settings → NES, or `--ram`) defaults to random, as on
+  a real console. A few games behave differently with other values, as they
+  do on real consoles.
 
 **Not yet supported:**
 
-- Konami's VRC7 (mapper 85): Lagrange Point, and Tiny Toon Adventures 2 in
-  Japan. It needs an FM synth.
-- Sachen's 8259C board (mapper 139).
 - Peripheral-only games: karaoke (mapper 188) and Oeka Kids (mapper 96).
 - The speech chip on some Jaleco boards. Those games play, but without their
   voice clips.

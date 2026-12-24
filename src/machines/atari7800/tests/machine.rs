@@ -198,10 +198,9 @@ mod tests {
             a: true,
             ..Gamepad::default()
         };
-        atari.input(Input {
-            gamepad: pad,
-            ..Input::default()
-        });
+        let mut input = Input::default();
+        input.gamepads[0] = pad;
+        atari.input(input);
         let buttons =
             |atari: &mut Atari7800| [0x09, 0x08, 0x0C].map(|register| atari.read(register) & 0x80);
         assert_eq!(

@@ -34,11 +34,6 @@
 //! not a save state's: written back to its file a second after it's
 //! written, and as it's put away.
 
-#[cfg(test)]
-mod tests {
-    mod machine;
-}
-
 use crate::chips::acia6551::Acia6551;
 use crate::chips::via6522::Via6522;
 use crate::cpu::Cpu;
@@ -490,4 +485,9 @@ pub fn run(image: &str, disk: Option<&str>, fullscreen: bool) {
     let title = cpu.memory().title();
     let window = Window::new(&title, WIDTH, HEIGHT, size(), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(image))).run();
+}
+
+#[cfg(test)]
+mod tests {
+    mod machine;
 }

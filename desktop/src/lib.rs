@@ -840,25 +840,40 @@ fn emulator_command(app: &AppHandle) -> Result<Command, String> {
     Ok(command)
 }
 
-/// The menus' choosing and going back, as the emulator has them bound for
-/// the first player, by its names for them: `{ accept, back }`, a list
-/// each. For the library to choose and go back by, on Android, where it
-/// has the gamepads itself; and to name them, anywhere.
+/// Every controller's mapping, as the emulator keeps them: its text, for
+/// the page's Controls to show and change.
 #[tauri::command(async)]
-fn menu_buttons(app: AppHandle) -> Result<Value, String> {
+fn controllers(app: AppHandle) -> Result<String, String> {
     let said = emulator_command(&app)?
-        .arg("bound")
+        .arg("controllers")
         .output()
         .map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&said.stdout);
-    let of = |word: &str| {
-        let start = format!("1 {word} ");
-        text.lines()
-            .filter_map(|line| line.strip_prefix(&start))
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    Ok(json!({ "accept": of("menu-accept"), "back": of("menu-back") }))
+    if !said.status.success() {
+        return Err(String::from_utf8_lossy(&said.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&said.stdout).into_owned())
+}
+
+/// The mappings kept, `text` as the emulator keeps them, by the emulator.
+#[tauri::command(async)]
+fn save_controllers(app: AppHandle, text: String) -> Result<(), String> {
+    let mut saving = emulator_command(&app)?
+        .args(["controllers", "--save"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut input) = saving.stdin.take() {
+        input
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    let done = saving.wait_with_output().map_err(|e| e.to_string())?;
+    if !done.status.success() {
+        return Err(String::from_utf8_lossy(&done.stderr).into_owned());
+    }
+    Ok(())
 }
 
 /// Whether the emulator's learning what's known of the games, and whether
@@ -984,24 +999,21 @@ fn game_facts(app: AppHandle) -> Result<Vec<Value>, String> {
 fn command_line(app: &AppHandle, machine: &Value) -> Result<Vec<String>, String> {
     let text = |field: &str| machine[field].as_str().ok_or(format!("no {field}"));
     let file = |path: &str| Ok::<_, String>(allowed(app, path)?.to_string_lossy().into_owned());
-    if text("kind")? == "controls" {
-        return Ok(vec!["controls".to_string()]);
-    }
     if text("kind")? == "nes" {
         let fast = machine["fast"]
             .as_bool()
             .unwrap_or(false)
             .then(|| "--fast".to_string());
         // Its own settings, over the app's: what its RAM holds at power-on,
-        // if it's not the default; and its region, its console and what's
-        // in its second port, if they're not as it's known to be.
+        // if it's said; and its region, its console, what's in its second
+        // port and how many controllers, if they're not as it's known to be.
         let chosen = library(app).settings(machine)?;
         let ram = chosen["ram"]
             .as_str()
             .or(machine["ram"].as_str())
-            .filter(|ram| ["zeros", "random"].contains(ram))
+            .filter(|ram| ["ones", "zeros", "random"].contains(ram))
             .map(|ram| format!("--ram={ram}"));
-        let options = ["region", "console", "port2"]
+        let options = ["region", "console", "port2", "pads"]
             .into_iter()
             .filter_map(|name| Some(format!("--{name}={}", chosen[name].as_str()?)));
         return Ok(["nes".to_string(), file(text("game")?)?]
@@ -2139,7 +2151,8 @@ pub fn run() {
             storage_access,
             ask_storage_access,
             add_folder,
-            menu_buttons,
+            controllers,
+            save_controllers,
             take_dropped,
             folder_files,
             play,

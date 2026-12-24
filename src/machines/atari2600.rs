@@ -45,18 +45,11 @@ pub mod palette;
 pub mod supercharger;
 pub mod tia;
 
-#[cfg(test)]
-mod tests {
-    mod cartridge;
-    mod controllers;
-    mod machine;
-    mod tia;
-}
-
 use crate::chips::riot6532::Riot;
 use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
 use crate::cpu::mos6502::{Mos6502, Variant};
+use crate::host::controls::System;
 use crate::host::display::{Gamepad, Key, SAMPLE_RATE};
 use crate::host::files;
 use crate::host::machine::{Input, Machine, Picture};
@@ -467,7 +460,7 @@ impl Machine for Atari2600 {
     /// The controls: the paddles turned, their buttons; the wheels turned;
     /// then the pins.
     fn input(&mut self, input: Input) {
-        self.gamepads = [input.gamepad, input.gamepad_2];
+        self.gamepads = [input.gamepads[0], input.gamepads[1]];
         let height = self.tia.frame.height as f32;
         for paddle in 0..4 {
             let Some(player) = self.paddle_players[paddle] else {
@@ -535,6 +528,10 @@ impl Machine for Atari2600 {
 
     fn rewinds(&self) -> bool {
         true
+    }
+
+    fn controls_system(&self) -> Option<System> {
+        Some(System::Atari2600)
     }
 
     fn menu(&self) -> Vec<(&'static str, u8)> {
@@ -791,4 +788,12 @@ pub fn run(rom: &str, fullscreen: bool, region: Option<Region>) {
     let title = cpu.memory().title();
     let window = Window::new(&title, tia::WIDTH, height, size(layout), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(rom))).run();
+}
+
+#[cfg(test)]
+mod tests {
+    mod cartridge;
+    mod controllers;
+    mod machine;
+    mod tia;
 }

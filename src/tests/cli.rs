@@ -35,6 +35,7 @@ fn a_nes_game_as_the_desktop_app_starts_it() {
         "--region=pal",
         "--console=famicom",
         "--port2=zapper",
+        "--pads=4",
         "--window=10,20,640,480",
         "--resume",
         "--no-rewind",
@@ -49,6 +50,7 @@ fn a_nes_game_as_the_desktop_app_starts_it() {
         region,
         console,
         port2,
+        pads,
     }) = cli.machine
     else {
         panic!("not the NES: {cli:?}");
@@ -56,8 +58,8 @@ fn a_nes_game_as_the_desktop_app_starts_it() {
     assert_eq!(rom, "/games/Kirby's Adventure (USA).zip");
     assert_eq!((overscan, fast, ram), (8, true, Some(PowerOnRam::Random)));
     assert_eq!(
-        (region.region, console, port2),
-        (Some(Region::Pal), Some(true), Some(true))
+        (region.region, console, port2, pads),
+        (Some(Region::Pal), Some(true), Some(true), Some(true))
     );
     let host = cli.host;
     assert_eq!(host.window, Some([10, 20, 640, 480]));
@@ -179,12 +181,15 @@ fn an_x16_cartridge_in_its_slot() {
 #[test]
 fn the_apps_own_errands() {
     assert!(matches!(parse(&["pads"]).machine, Some(Machine::Pads)));
-    assert!(matches!(parse(&["bound"]).machine, Some(Machine::Bound)));
-    assert!(matches!(parse(&["facts"]).machine, Some(Machine::Facts)));
     assert!(matches!(
-        parse(&["controls"]).machine,
-        Some(Machine::Controls)
+        parse(&["controllers"]).machine,
+        Some(Machine::Controllers { save: false })
     ));
+    assert!(matches!(
+        parse(&["controllers", "--save"]).machine,
+        Some(Machine::Controllers { save: true })
+    ));
+    assert!(matches!(parse(&["facts"]).machine, Some(Machine::Facts)));
     assert!(matches!(
         parse(&["roms", "/library"]).machine,
         Some(Machine::Roms { .. })

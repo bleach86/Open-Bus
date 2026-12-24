@@ -166,12 +166,33 @@ let files = [];
 let chosen = [];
 /// The games of several disks open, by their titles.
 const opened = new Set();
-/// What's bound; and in the dialog, whose are showing, the action waiting
-/// for a press, and what a gamepad had held when it began.
-const controlsBound = bindings.load();
-let controlsPlayer = 0;
+/// Every controller's mapping, as the emulator keeps them: in the app, its
+/// own, as it says; on a page, the page's. In the dialog, whose and what
+/// they're for are showing, and the action waiting for a press.
+let controls = new bindings.Controls(native ? '' : (localStorage.getItem('controllers') ?? ''));
+let controlsOf = bindings.KEYBOARD;
+let controlsFor = 'nes';
 let awaiting = null;
-let heldBefore = new Set();
+/// What each pad held as the dialog last looked, for what's newly pressed.
+let heldBefore = new Map();
+
+/// The mappings as the app keeps them, once it's said.
+async function loadControls() {
+    if (native) {
+        controls = new bindings.Controls(await native.controllers().catch(() => ''));
+    }
+    showControlHelp();
+    showPadHints();
+}
+
+function saveControls() {
+    const text = controls.text();
+    if (native) {
+        native.saveControllers(text).catch((problem) => say(String(problem), true));
+    } else {
+        localStorage.setItem('controllers', text);
+    }
+}
 
 /// How many covers come between showing them.
 const SHOWN_EVERY = 24;
@@ -211,9 +232,24 @@ function say(text, problem = false) {
 }
 page('dismiss').onclick = () => say('');
 
-const padsNow = () => [...(navigator.getGamepads?.() ?? [])].filter(Boolean);
+/// What the emulator says of the gamepads, in the desktop app: each
+/// player's, its name and what it holds, `null` for a player with none;
+/// `null` till it's said, as when just back from a game.
+let padsTold = null;
 
-/// The key hints under the game, as the keys are bound.
+/// The gamepads there, each player's: its name, what it holds, as the
+/// emulator names its buttons, and its left stick. In the desktop app, as
+/// the emulator tells of them; on a page, and on Android, the webview's own.
+function padsNow() {
+    if (native?.tellsPads) {
+        return (padsTold ?? []).filter(Boolean).map(({ name, held }) => ({ name, held: new Set(held), stick: [0, 0] }));
+    }
+    return [...(navigator.getGamepads?.() ?? [])]
+        .filter(Boolean)
+        .map((pad) => ({ name: bindings.padName(pad), ...bindings.padHeld(pad) }));
+}
+
+/// The key hints under the game, as the keyboard's mapped for the NES.
 function showControlHelp() {
     const lines = [
         ['up', 'Up'],
@@ -227,12 +263,12 @@ function showControlHelp() {
     ];
     page('control-help').replaceChildren(
         ...lines.flatMap(([action, label]) => {
-            const source = controlsBound[0][action].find((bound) => bound.startsWith('key:'));
-            if (!source) {
+            const bound = controls.of(bindings.KEYBOARD, 'nes', action)[0];
+            if (!bound) {
                 return [];
             }
             const key = document.createElement('kbd');
-            key.textContent = bindings.said(source);
+            key.textContent = bound;
             const pair = document.createElement('span');
             pair.append(key, ` ${label}`);
             return [pair, ' '];
@@ -240,61 +276,167 @@ function showControlHelp() {
     );
 }
 
-/// What the dialog calls those whose names aren't words.
-const LABELS = {
-    turboA: 'Turbo A',
-    turboB: 'Turbo B',
-    fast: 'Fast forward',
-    menuAccept: 'Menu accept',
-    menuBack: 'Menu back',
-};
+/// A button or key of `controller`'s, as it's printed on it.
+const printed = (controller, button) =>
+    controller === bindings.KEYBOARD ? button : bindings.say(controls.labels(controller), button);
 
-/// The dialog's rows, as they're bound now.
+/// The controllers the dialog has: the keyboard, each gamepad there, and
+/// the one showing, if it's been unplugged since.
+function dialogControllers() {
+    const pads = padsNow().map(({ name }) => name);
+    return [...new Set([bindings.KEYBOARD, ...pads, controlsOf])];
+}
+
+/// The dialog, as the controller showing is mapped for what it's showing:
+/// each action and the buttons for it, as they're printed on that
+/// controller.
 function fillControls() {
+    const dialog = page('controls-dialog');
+    const focused = dialog.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const players = padsNow().map(({ name }) => name);
+    page('controllers').replaceChildren(
+        ...dialogControllers().map((controller) => {
+            const tab = document.createElement('button');
+            const player = players.indexOf(controller);
+            const whose =
+                controller === bindings.KEYBOARD ? 'Player 1' : player >= 0 ? `Player ${player + 1}` : 'Not plugged in';
+            tab.textContent = `${controller} · ${whose}`;
+            tab.dataset.key = `controller ${controller}`;
+            tab.classList.toggle('on', controller === controlsOf);
+            tab.onclick = () => {
+                controlsOf = controller;
+                awaiting = null;
+                page('control-status').textContent = '';
+                fillControls();
+            };
+            return tab;
+        }),
+    );
+    const keyboard = controlsOf === bindings.KEYBOARD;
+    page('controls-for').value = controlsFor;
+    page('controls-labels-choice').hidden = keyboard;
+    page('controls-labels').value = controls.labels(controlsOf);
     page('control-rows').replaceChildren(
-        ...bindings.ACTIONS.map((action) => {
+        ...bindings.actionsOf(controlsFor).map((action) => {
             const item = document.createElement('li');
             const words = document.createElement('span');
             words.className = 'row-text';
-            words.textContent = LABELS[action] ?? action[0].toUpperCase() + action.slice(1);
+            words.textContent = bindings.actionName(controlsFor, action);
             const note = document.createElement('small');
-            note.textContent = controlsBound[controlsPlayer][action].map(bindings.said).join(', ') || 'Nothing';
+            const bound = controls.of(controlsOf, controlsFor, action);
+            if (bound.length) {
+                bound.forEach((button, at) => {
+                    const key = document.createElement('kbd');
+                    key.textContent = printed(controlsOf, button);
+                    note.append(...(at ? [', '] : []), key);
+                });
+            } else {
+                note.textContent = 'Nothing';
+            }
             words.append(note);
+            const buttons = document.createElement('span');
+            buttons.className = 'row-buttons';
             const change = document.createElement('button');
-            change.textContent = awaiting === action ? 'Press something…' : 'Change';
+            change.textContent = awaiting === action ? 'Press it…' : 'Change';
+            change.dataset.key = `change ${action}`;
             change.onclick = () => {
                 awaiting = action;
-                heldBefore = new Set(padsNow().flatMap(bindings.rawPressed));
-                page('control-status').textContent = 'Press a key or gamepad button. Esc cancels.';
+                heldBefore = new Map(padsNow().map(({ name, held }) => [name, held]));
+                const what = bindings.actionName(controlsFor, action);
+                page('control-status').textContent = keyboard
+                    ? `Press the key for ${what}. Esc stops.`
+                    : `Press the button on ${controlsOf} for ${what}. ${native?.android ? 'Back' : 'Esc'} stops.`;
                 fillControls();
             };
-            item.append(words, change);
+            const clear = document.createElement('button');
+            clear.textContent = 'Clear';
+            clear.disabled = !bound.length;
+            clear.dataset.key = `clear ${action}`;
+            clear.onclick = () => {
+                controls.unbind(controlsOf, controlsFor, action);
+                saveControls();
+                awaiting = null;
+                fillControls();
+            };
+            buttons.append(change, clear);
+            item.append(words, buttons);
             return item;
         }),
     );
-    for (const who of [0, 1]) {
-        page(`controls-player-${who + 1}`).classList.toggle('on', who === controlsPlayer);
+    // What a gamepad was on, still: the same, made again; a Clear that's
+    // nothing now to clear, its row's Change.
+    if (focused) {
+        const again = [...dialog.querySelectorAll('[data-key]')].filter(
+            (element) => element.dataset.key === focused || element.dataset.key === focused.replace(/^clear/, 'change'),
+        );
+        again.find((element) => !element.disabled)?.focus();
     }
 }
 
-function bindAwaited(source) {
-    bindings.bind(controlsBound, controlsPlayer, awaiting, source);
-    bindings.save(controlsBound);
-    page('control-status').textContent =
-        `${awaiting[0].toUpperCase()}${awaiting.slice(1)} is now ${bindings.said(source)}.`;
+/// The press waited for, not waited for now.
+function stopAwaiting() {
     awaiting = null;
-    showControlHelp();
+    page('control-status').textContent = '';
     fillControls();
 }
 
-/// A gamepad's anything newly pressed, while one's being waited for.
+/// A frame of the dialog, gone round by a gamepad as the page's others
+/// are; but not while it's waiting for a press, which is the press.
+function padInControls(now) {
+    const pressed = navigationPressed();
+    // Waiting for a key, B on a gamepad stops it.
+    if (pressed && awaiting && controlsOf === bindings.KEYBOARD && pressed.b && !wasPressed.b) {
+        stopAwaiting();
+        navigationWaits = true;
+    }
+    if (!pressed || awaiting) {
+        wasPressed = pressed ?? {};
+        return;
+    }
+    // Its focus shown as the library's selection is.
+    if (Object.values(pressed).some(Boolean)) {
+        pointerGone(true);
+    }
+    if (navigationWaits) {
+        navigationWaits = Object.values(pressed).some(Boolean);
+    } else {
+        padInDialog(page('controls-dialog'), pressed, now);
+    }
+    wasPressed = pressed;
+}
+
+function bindAwaited(button) {
+    controls.bind(controlsOf, controlsFor, awaiting, button);
+    saveControls();
+    page('control-status').textContent =
+        `${bindings.actionName(controlsFor, awaiting)} is now ${printed(controlsOf, button)}.`;
+    awaiting = null;
+    navigationWaits = true;
+    showControlHelp();
+    showPadHints();
+    fillControls();
+}
+
+/// A button newly pressed on the gamepad showing, while one's waited for;
+/// and the tabs again as pads come and go.
+let padsShown = '';
 function lookForPress() {
-    if (awaiting) {
-        const pressed = padsNow()
-            .flatMap(bindings.rawPressed)
-            .find((source) => !heldBefore.has(source));
-        if (pressed) {
+    const pads = padsNow();
+    const there = pads.map(({ name }) => name).join('\n');
+    if (there !== padsShown) {
+        padsShown = there;
+        fillControls();
+    }
+    if (!awaiting) {
+        return;
+    }
+    for (const { name, held } of pads) {
+        const before = heldBefore.get(name) ?? new Set();
+        const pressed = [...held].find((button) => !before.has(button));
+        heldBefore.set(name, held);
+        if (pressed && name === controlsOf) {
             bindAwaited(pressed);
+            return;
         }
     }
 }
@@ -302,28 +444,38 @@ function lookForPress() {
 function openControls() {
     held.clear();
     awaiting = null;
+    // Opened by a gamepad's button: that gamepad's.
+    controlsOf = padsNow().find(({ held }) => held.size)?.name ?? controlsOf;
+    controlsFor = machineKind ?? controlsFor;
+    padsShown = '';
     page('control-status').textContent = '';
     fillControls();
     page('controls-dialog').showModal();
+    page('controllers').querySelector('.on')?.focus();
 }
 
 page('game-controls').onclick = openControls;
 page('controls-done').onclick = () => page('controls-dialog').close();
 page('controls-reset').onclick = () => {
-    bindings.reset(controlsBound, controlsPlayer);
-    bindings.save(controlsBound);
+    controls.reset(controlsOf, controlsFor);
+    saveControls();
     awaiting = null;
     page('control-status').textContent = 'Back to the defaults.';
     showControlHelp();
+    showPadHints();
     fillControls();
 };
-for (const who of [0, 1]) {
-    page(`controls-player-${who + 1}`).onclick = () => {
-        controlsPlayer = who;
-        awaiting = null;
-        fillControls();
-    };
-}
+page('controls-for').onchange = ({ target }) => {
+    controlsFor = target.value;
+    awaiting = null;
+    fillControls();
+};
+page('controls-labels').onchange = ({ target }) => {
+    controls.setLabels(controlsOf, target.value);
+    saveControls();
+    showPadHints();
+    fillControls();
+};
 // Esc takes back a press being waited for, not the dialog.
 page('controls-dialog').addEventListener('cancel', (event) => {
     if (awaiting) {
@@ -343,16 +495,13 @@ addEventListener(
         }
         event.preventDefault();
         if (event.code === 'Escape') {
-            awaiting = null;
-            page('control-status').textContent = '';
-            fillControls();
-        } else if (!/^F\d+$/.test(event.code)) {
-            bindAwaited(`key:${event.code}`);
+            stopAwaiting();
+        } else if (controlsOf === bindings.KEYBOARD && !/^F\d+$/.test(event.code)) {
+            bindAwaited(bindings.keyName(event.code));
         }
     },
     true,
 );
-showControlHelp();
 
 /// The art kept, and where its covers can be shown from.
 async function loadArt() {
@@ -1166,7 +1315,7 @@ async function playGame(machine) {
         const of = (name) => chosen[name] ?? '';
         const ram = of('ram') || page('power-on-ram').value;
         rewind(page('rewind').checked);
-        const nes = () => Emulator.nes(machine.game, 8, of('region'), of('console'), of('port2'), ram);
+        const nes = () => Emulator.nes(machine.game, 8, of('region'), of('console'), of('port2'), of('pads'), ram);
         start(nes, 'nes', [machine.game], machine);
     } else {
         const { model, roms, disks, mockingboards } = machine;
@@ -1507,43 +1656,35 @@ let moving = '';
 let moveAgainAt = 0;
 let wasPressed = {};
 let navigationWaits = false;
-let padsSaid = null;
 const FIRST_REPEAT = 350;
 const NEXT_REPEAT = 110;
 
 const appleShowing = () => !page('apple-shelf').hidden;
 const gamesShowing = () => !page('nes').hidden;
 
-/// What's pressed for moving around, on any gamepad: its directions, Select
-/// and Start as the first player's are bound; confirming and going back by
-/// its maker's convention. In the app, what the emulator says, which it
-/// hasn't yet, just back from a game; on Android, the webview's own.
+/// What's pressed for moving around, on any gamepad: its D-pad and stick,
+/// and the buttons printed Select and Start (or as its maker names them),
+/// its shoulders and triggers, as they are; choosing and going back as
+/// that pad's mapped for the menus.
 function navigationPressed() {
-    if (native?.tellsPads) {
-        return padsSaid;
+    if (native?.tellsPads && !padsTold) {
+        return null;
     }
     const pressed = {};
-    const shoulders = (pad, button) => Boolean(pad.buttons[button]?.pressed);
-    for (const pad of padsNow()) {
-        const state = padState(pad);
-        const steered = {
-            up: state.stickY < -0.5,
-            down: state.stickY > 0.5,
-            left: state.stickX < -0.5,
-            right: state.stickX > 0.5,
-        };
-        for (const action of ['up', 'down', 'left', 'right', 'select', 'start']) {
-            pressed[action] ||= steered[action] || boundHeld(0, action, pad, state);
-        }
-        // Choosing and going back as the menus' are bound, not the game's A
-        // and B: an Xbox pad's, the bottom and the right, unless they've
-        // been changed.
-        pressed.a ||= menuHeld('menuAccept', pad, state);
-        pressed.b ||= menuHeld('menuBack', pad, state);
-        pressed.previous ||= shoulders(pad, 4);
-        pressed.next ||= shoulders(pad, 5);
-        pressed.pageup ||= shoulders(pad, 6);
-        pressed.pagedown ||= shoulders(pad, 7);
+    for (const { name, held } of padsNow()) {
+        const has = (...buttons) => buttons.some((button) => held.has(button));
+        pressed.up ||= has('dpup', 'lefty-');
+        pressed.down ||= has('dpdown', 'lefty+');
+        pressed.left ||= has('dpleft', 'leftx-');
+        pressed.right ||= has('dpright', 'leftx+');
+        pressed.select ||= has('back');
+        pressed.start ||= has('start');
+        pressed.a ||= controls.holds(name, bindings.APP, 'menu-accept', (button) => held.has(button));
+        pressed.b ||= controls.holds(name, bindings.APP, 'menu-back', (button) => held.has(button));
+        pressed.previous ||= has('leftshoulder');
+        pressed.next ||= has('rightshoulder');
+        pressed.pageup ||= has('lefttrigger');
+        pressed.pagedown ||= has('righttrigger');
     }
     return pressed;
 }
@@ -1552,95 +1693,24 @@ function navigationPressed() {
 /// the keyboard.
 let padInUse = false;
 
-/// Whose a pad is, by its name: Sony's, Nintendo's, or, as most are laid
-/// out, an Xbox pad's. In the desktop app, whose pads the page doesn't see,
-/// as it says.
-let padMaker = 'xbox';
-function makerOf(pad) {
-    const id = pad?.id ?? '';
-    if (/054c|sony|playstation|dualshock|dualsense/i.test(id)) {
-        return 'playstation';
-    }
-    return /057e|nintendo|pro controller|joy-con/i.test(id) ? 'nintendo' : 'xbox';
-}
-
-/// The menus' choosing and going back, as they're bound: the page's own,
-/// in a browser; in the app, the emulator's, as its controls have them, by
-/// the page's names for its buttons.
-let menuFromApp = null;
-const menuSources = (action) => menuFromApp?.[action] ?? controlsBound[0][action];
-
-/// The emulator's names for a gamepad's buttons, as the page names them:
-/// by where they are, as an Xbox pad's are labelled.
-const FROM_EMULATOR = {
-    a: 'a',
-    b: 'east',
-    x: 'b',
-    y: 'north',
-    back: 'select',
-    start: 'start',
-    dpup: 'padUp',
-    dpdown: 'padDown',
-    dpleft: 'padLeft',
-    dpright: 'padRight',
-    lefttrigger: 'leftTrigger',
-    righttrigger: 'rightTrigger',
-    leftshoulder: 'btn4',
-    rightshoulder: 'btn5',
-    leftstick: 'btn10',
-    rightstick: 'btn11',
-    guide: 'btn16',
-};
-
-/// The menus' buttons from the app, as its controls have them now.
-async function learnMenus() {
-    const told = await native?.menuButtons().catch(() => null);
-    if (!told) {
-        return;
-    }
-    const ours = (sources) =>
-        sources.flatMap((source) => {
-            const name = FROM_EMULATOR[source.replace(/^pad:/, '')];
-            return source.startsWith('pad:') && name ? [`pad:${name}`] : [];
-        });
-    menuFromApp = { menuAccept: ours(told.accept), menuBack: ours(told.back) };
-    showPadHints();
-}
-learnMenus();
-
-/// Whether a gamepad holds what's bound to a menu's `action`.
-const menuHeld = (action, pad, state) =>
-    menuSources(action).some((source) => source.startsWith('pad:') && bindings.padHeld(source, pad, state));
-
-/// What a pad's face buttons are labelled, by its maker, where they are.
-const FACES = {
-    xbox: { a: 'A', east: 'B', b: 'X', north: 'Y' },
-    playstation: { a: '✕', east: '○', b: '□', north: '△' },
-    nintendo: { a: 'B', east: 'A', b: 'Y', north: 'X' },
-};
-
-/// The library's buttons on the pad in use, by its maker's labels: those
-/// that choose and go back, as the menus' are bound; and its Select and
-/// Start, shoulders and triggers.
+/// The library's buttons on the first gamepad there, as they're printed on
+/// it: those that choose and go back, as it's mapped for the menus; and its
+/// Select and Start, shoulders and triggers.
 function padNames() {
-    // The page's own pad, but in the desktop app, which says whose it is.
-    const told = native?.tellsPads;
-    const pad = told ? null : padsNow()[0];
-    const maker = told ? padMaker : makerOf(pad);
-    const named = (action, or) => {
-        const source = menuSources(action).find((source) => source.startsWith('pad:'));
-        const name = source?.slice('pad:'.length);
-        return FACES[maker][name] ?? (source ? bindings.said(source).replace(/^Pad /, '') : or);
+    const name = padsNow()[0]?.name ?? '';
+    const on = (button) => bindings.say(controls.labels(name), button);
+    const mapped = (action, or) => {
+        const button = controls.of(name, bindings.APP, action)[0];
+        return button ? on(button) : or;
     };
-    const [confirm, back] = [named('menuAccept', FACES[maker].a), named('menuBack', FACES[maker].east)];
-    if (maker === 'playstation') {
-        const select = /dualsense|0ce6/i.test(pad?.id ?? '') ? 'Create' : 'Share';
-        return { confirm, back, select, start: 'Options', shoulders: 'L1 R1', triggers: 'L2 R2' };
-    }
-    if (maker === 'nintendo') {
-        return { confirm, back, select: '−', start: '+', shoulders: 'L R', triggers: 'ZL ZR' };
-    }
-    return { confirm, back, select: 'Select', start: 'Start', shoulders: 'LB RB', triggers: 'LT RT' };
+    return {
+        confirm: mapped('menu-accept', on('a')),
+        back: mapped('menu-back', on('b')),
+        select: on('back'),
+        start: on('start'),
+        shoulders: `${on('leftshoulder')} ${on('rightshoulder')}`,
+        triggers: `${on('lefttrigger')} ${on('righttrigger')}`,
+    };
 }
 
 /// What the gamepad's buttons do here: on a game, a disk, the strip of
@@ -2234,6 +2304,14 @@ function navigate(now) {
 /// of games, or the search cleared. Whether there was anywhere to go back
 /// from.
 function goBack() {
+    if (page('controls-dialog').open) {
+        if (awaiting) {
+            stopAwaiting();
+        } else {
+            page('controls-dialog').close();
+        }
+        return true;
+    }
     const dialog = pageDialog();
     if (dialog) {
         backInDialog(dialog);
@@ -3032,7 +3110,7 @@ function machineTitle(machine) {
     if (first) {
         return plainTitle(first);
     }
-    return { x16: 'Commander X16', controls: 'Controls' }[machine.kind] ?? 'The game';
+    return { x16: 'Commander X16' }[machine.kind] ?? 'The game';
 }
 
 // Come back to while a game's still running, as Android lets it be: told
@@ -3089,12 +3167,12 @@ async function playNatively(machine) {
     if (!(await nothingRunning(machine))) {
         return;
     }
-    const fullscreen = machine.kind !== 'controls' && (page('start-fullscreen').checked || page('tv-layout').checked);
+    const fullscreen = page('start-fullscreen').checked || page('tv-layout').checked;
     const fast = page('performance-mode').checked;
     const ram = page('power-on-ram').value;
     const memory = page('x16-memory').value;
     const cpu = page('x16-cpu').value;
-    const resume = machine.kind !== 'controls' && page('quick-resume').checked;
+    const resume = page('quick-resume').checked;
     const rewind = page('rewind').checked;
     const driveLight = page('drive-light').checked;
     const vsync = page('vsync').checked;
@@ -3106,9 +3184,8 @@ async function playNatively(machine) {
             say(String(problem), true);
         });
 }
-native?.whenPads((pressed, maker) => {
-    padsSaid = pressed;
-    padMaker = maker;
+native?.whenPads((pads) => {
+    padsTold = pads;
 });
 /// The TV layout: everything bigger, for across a room, the window
 /// fullscreen, and the pointer out of the way until the mouse moves.
@@ -3124,12 +3201,12 @@ native?.whenGameEnds((problem) => {
     quitting?.();
     quitting = null;
     // Its controls perhaps changed in the game.
-    learnMenus();
+    loadControls();
     if (page('tv-layout').checked) {
         native.fullscreen(true);
     }
     navigationWaits = true;
-    padsSaid = null;
+    padsTold = null;
     say(problem ?? '', Boolean(problem));
     refresh();
 });
@@ -3331,10 +3408,11 @@ function browseFolders() {
 
 /// A dialog of the page's own gone round by a gamepad: its buttons by its
 /// directions, the browser's focus moved, held directions repeating as
-/// they do on the shelf; A presses the one there, and B goes back.
+/// they do on the shelf; A presses the one there, or goes on to a choice's
+/// next option, and B goes back.
 function padInDialog(dialog, pressed, now) {
     const newly = (name) => pressed[name] && !wasPressed[name];
-    const buttons = [...dialog.querySelectorAll('button:not([disabled])')].filter(
+    const buttons = [...dialog.querySelectorAll('button:not([disabled]), select:not([disabled])')].filter(
         (button) => button.checkVisibility?.() ?? button.getClientRects().length > 0,
     );
     const from = buttons.includes(document.activeElement) ? document.activeElement : null;
@@ -3346,9 +3424,18 @@ function padInDialog(dialog, pressed, now) {
         [moveAgainAt, way] = [now + NEXT_REPEAT, held];
     }
     if (way) {
-        const next = from ? nearest(from, way, buttons) : buttons[0];
+        // Left and right only along its row.
+        const level = (button) => {
+            const [a, b] = [from.getBoundingClientRect(), button.getBoundingClientRect()];
+            return b.top < a.bottom && a.top < b.bottom;
+        };
+        const sideways = way === 'left' || way === 'right';
+        const next = from ? nearest(from, way, sideways ? buttons.filter(level) : buttons) : buttons[0];
         next?.focus();
         next?.scrollIntoView({ block: 'nearest' });
+    } else if (newly('a') && from instanceof HTMLSelectElement) {
+        from.selectedIndex = (from.selectedIndex + 1) % from.options.length;
+        from.dispatchEvent(new Event('change'));
     } else if (newly('a')) {
         from?.click();
     } else if (newly('b')) {
@@ -3681,12 +3768,12 @@ for (const button of page('sections').querySelectorAll('button')) {
 showSection(localStorage.getItem('section'));
 
 // The Settings of both: what's to be read once a game's started.
-page('change-controls').onclick = native ? () => playNatively({ kind: 'controls' }) : openControls;
+page('change-controls').onclick = openControls;
 page('rewind').checked = localStorage.getItem('rewind') !== 'no';
 page('rewind').onchange = ({ target }) => localStorage.setItem('rewind', target.checked ? 'yes' : 'no');
 page('drive-light').checked = localStorage.getItem('driveLight') !== 'no';
 page('drive-light').onchange = ({ target }) => localStorage.setItem('driveLight', target.checked ? 'yes' : 'no');
-page('power-on-ram').value = localStorage.getItem('ram') ?? 'ones';
+page('power-on-ram').value = localStorage.getItem('ram') ?? 'random';
 page('power-on-ram').onchange = ({ target }) => localStorage.setItem('ram', target.value);
 page('x16-memory').value = localStorage.getItem('x16-memory') ?? '512';
 page('x16-memory').onchange = ({ target }) => localStorage.setItem('x16-memory', target.value);
@@ -3780,6 +3867,7 @@ async function start(make, machine, using, game, folder) {
             }
         }
         emulator = make();
+        machineKind = machine === 'apple' ? 'apple2' : machine;
         playing = { game, since: Date.now() };
     } catch (error) {
         say(String(error), true);
@@ -3840,8 +3928,10 @@ async function saveWritten() {
     }
 }
 
-/// The game being played here, as it's kept, and since when.
+/// The game being played here, as it's kept, and since when; and its
+/// system, as the controls name it.
 let playing = null;
+let machineKind = null;
 
 async function stop() {
     navigationWaits = true;
@@ -3853,6 +3943,7 @@ async function stop() {
     letGoKeys();
     emulator.free();
     emulator = null;
+    machineKind = null;
     held.clear();
     rawKeys = hasMouse = false;
     fingersAt.clear();
@@ -3897,102 +3988,99 @@ page('reset').onpointerup = page('reset').onpointerleave = () => {
 };
 addEventListener('pagehide', saveWritten);
 
-/// The gamepad's and the keyboard's controls, each frame.
-function padState(pad) {
-    const button = (n) => pad?.buttons[n]?.pressed ?? false;
-    // The west button: 2 in the standard layout, but Firefox on Linux goes by
-    // the kernel's button names, and an Xbox pad's X is sent as BTN_NORTH.
-    const west = /Linux.*Firefox/.test(navigator.userAgent) && /x-?box/i.test(pad?.id) ? 3 : 2;
-    const push = (axis) => {
-        const travel = pad?.axes[axis] ?? 0;
-        return Math.abs(travel) < 0.15 ? 0 : travel;
-    };
-    const [stickX, stickY] = [push(0), push(1)];
-    // A pad the browser has no layout for comes as it is. An Xbox pad on
-    // Linux in Chrome is that: Back and Start 6 and 7, its D-pad two axes.
-    const raw = pad?.mapping === '' && pad.buttons.length === 11 && pad.axes.length === 8;
-    const [back, start] = raw ? [6, 7] : [8, 9];
-    const hat = (axis, way) => raw && pad.axes[axis] * way > 0.5;
-    return {
-        stickX,
-        stickY,
-        padUp: button(12) || hat(7, -1),
-        padDown: button(13) || hat(7, 1),
-        padLeft: button(14) || hat(6, -1),
-        padRight: button(15) || hat(6, 1),
-        a: button(0),
-        b: button(west),
-        east: button(1),
-        north: button(west === 3 ? 2 : 3),
-        select: button(back),
-        start: button(start),
-        rightTrigger: raw ? push(5) > 0.5 : button(7),
-        leftTrigger: raw ? push(2) > 0.5 : button(6),
-    };
+/// The keys held, as the emulator names them; none of them, if the machine
+/// has all its keys.
+const keysHeld = () => (rawKeys ? new Set() : new Set([...held].map(bindings.keyName)));
+
+/// Whether `action` of `scope` is held by player `who`, on their gamepad
+/// `pad` as it's mapped, or, the first player's, on the keyboard.
+function playerHolds(who, pad, keys, scope, action) {
+    const byPad = pad && controls.holds(pad.name, scope, action, (button) => pad.held.has(button));
+    const byKeys = who === 0 && controls.holds(bindings.KEYBOARD, scope, action, (key) => keys.has(key));
+    return Boolean(byPad || byKeys);
 }
 
-/// Whether what's bound to `action` is held, for `who`, with gamepad `pad`.
-/// Whether what's bound to `action` is held, for `who`, with gamepad `pad`:
-/// not by the keyboard, if the machine has all its keys.
-function boundHeld(who, action, pad, state) {
-    return bindings.holds(controlsBound, who, action, (source) =>
-        source.startsWith('key:')
-            ? !rawKeys && held.has(source.slice('key:'.length))
-            : bindings.padHeld(source, pad, state),
-    );
+/// What's given to the emulator of a player's buttons, a bit each, in its
+/// order: the console's, then the menus' choosing and going back, then a
+/// SNES pad's own.
+const BITS = [
+    'up',
+    'down',
+    'left',
+    'right',
+    'a',
+    'b',
+    'select',
+    'start',
+    'turbo-a',
+    'turbo-b',
+    'menu-accept',
+    'menu-back',
+    'x',
+    'y',
+    'l',
+    'r',
+];
+
+/// A player's buttons, a bit each, as their controllers are mapped for the
+/// system playing, and what else presses them.
+function padBits(who, pad, keys, touched = {}) {
+    return BITS.reduce((bits, action, bit) => {
+        const scope = action.startsWith('menu-') ? bindings.APP : machineKind;
+        const on = touched[action] || (scope && playerHolds(who, pad, keys, scope, action));
+        return bits | (on ? 1 << bit : 0);
+    }, 0);
 }
 
-/// A player's console buttons, a bit each: as they're bound, with the stick
-/// steering, and what else presses them.
-function padBits(who, pad, state, touched = {}) {
-    const steered = {
-        up: state.stickY < -0.5,
-        down: state.stickY > 0.5,
-        left: state.stickX < -0.5,
-        right: state.stickX > 0.5,
-    };
-    const buttons = bindings.BUTTONS.map(
-        (action) => touched[action] || steered[action] || boundHeld(who, action, pad, state),
-    );
-    // And the first player's, the menus', for the menu over a game.
-    const menus = who === 0 ? ['menuAccept', 'menuBack'].map((action) => boundHeld(0, action, pad, state)) : [];
-    return [...buttons, ...menus].reduce((bits, on, bit) => bits | (on ? 1 << bit : 0), 0);
-}
+/// Each player's buttons, as the emulator's given them every frame.
+const gamepads = new Uint16Array(bindings.PLAYERS);
 
-function controls() {
-    const pads = [...(navigator.getGamepads?.() ?? [])].filter(Boolean);
-    const [first, second] = [padState(pads[0]), padState(pads[1])];
-    const key = (...codes) => codes.some((code) => held.has(code));
-    const { stickX, stickY, padUp, padDown, padLeft, padRight } = first;
-    const gamepad = padBits(0, pads[0], first, touch);
-    const gamepad2 = padBits(1, pads[1], second);
-    if (boundHeld(0, 'library', pads[0], first)) {
+/// The controls given to the machine, a frame's.
+function giveControls() {
+    const pads = [...(navigator.getGamepads?.() ?? [])]
+        .filter(Boolean)
+        .map((pad) => ({ name: bindings.padName(pad), ...bindings.padHeld(pad) }));
+    const keys = keysHeld();
+    const first = pads[0];
+    gamepads.forEach((_, who) => {
+        gamepads[who] = padBits(who, pads[who], keys, who === 0 ? touch : {});
+    });
+    const app = (action) =>
+        pads.some((pad, who) => playerHolds(who, pad, keys, bindings.APP, action)) ||
+        playerHolds(0, null, keys, bindings.APP, action);
+    if (app('library')) {
         page('back').click();
         return;
     }
-    // The joystick: the numeric keypad's too, and the Alt keys its buttons.
+    // The joystick: the first pad's stick, its D-pad, and the numeric
+    // keypad; its buttons as they're mapped, and the Alt keys and the
+    // keypad's 0 and . too.
+    const key = (...codes) => codes.some((code) => held.has(code));
+    const pad = (...buttons) => buttons.some((button) => first?.held.has(button));
     const towards = (minus, plus, stick) => {
         if (minus !== plus) {
             return minus ? -1 : 1;
         }
         return stick;
     };
+    const [stickX, stickY] = first?.stick ?? [0, 0];
     const x = towards(
-        padLeft || key('Numpad4', 'Numpad7', 'Numpad1'),
-        padRight || key('Numpad6', 'Numpad9', 'Numpad3'),
+        pad('dpleft') || key('Numpad4', 'Numpad7', 'Numpad1'),
+        pad('dpright') || key('Numpad6', 'Numpad9', 'Numpad3'),
         stickX,
     );
     const y = towards(
-        padUp || key('Numpad8', 'Numpad7', 'Numpad9'),
-        padDown || key('Numpad2', 'Numpad1', 'Numpad3'),
+        pad('dpup') || key('Numpad8', 'Numpad7', 'Numpad9'),
+        pad('dpdown') || key('Numpad2', 'Numpad1', 'Numpad3'),
         stickY,
     );
+    const mapped = (action) => Boolean(machineKind) && playerHolds(0, first, keys, machineKind, action);
     const buttons =
-        (first.a || key('Numpad0', 'AltLeft') ? 1 : 0) | (first.east || key('NumpadDecimal', 'AltRight') ? 2 : 0);
+        (mapped('a') || key('Numpad0', 'AltLeft') ? 1 : 0) | (mapped('b') || key('NumpadDecimal', 'AltRight') ? 2 : 0);
     const down_ = [...held].some((code) => !/^(Shift|Control|Alt|Meta)/.test(code));
-    fastForward = boundHeld(0, 'fast', pads[0], first);
-    rewinding = boundHeld(0, 'rewind', pads[0], first);
-    emulator.controls(gamepad, gamepad2, x, y, buttons, down_, reset, fastForward, rewinding);
+    fastForward = app('fast');
+    rewinding = app('rewind');
+    emulator.controls(gamepads, x, y, buttons, down_, reset, fastForward, rewinding);
 }
 
 function show() {
@@ -4024,6 +4112,7 @@ function tick(now) {
     requestAnimationFrame(tick);
     if (page('controls-dialog').open) {
         lookForPress();
+        padInControls(now);
         last = now;
         return;
     }
@@ -4038,7 +4127,7 @@ function tick(now) {
     }
     let ran = false;
     for (let frames = 0; frames < 3 * speed && now - last >= period; frames++) {
-        controls();
+        giveControls();
         emulator.frame(localSeconds());
         last += period;
         ran = true;
@@ -4468,4 +4557,6 @@ if (native) {
         }
     });
 }
+// Once everything they show is there.
+loadControls();
 requestAnimationFrame(tick);

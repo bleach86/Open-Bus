@@ -5,7 +5,8 @@
 //! host gives it: the keys, the controls, the Reset button.
 
 use crate::cpu::bus::Bus;
-use crate::host::display::{Gamepad, Joystick, Key, Pointer, Scancode};
+use crate::host::controls::System;
+use crate::host::display::{Gamepad, Joystick, Key, PLAYERS, Pointer, Scancode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -21,9 +22,8 @@ pub struct Picture<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Input {
     pub joystick: Joystick,
-    pub gamepad: Gamepad,
-    /// The second player's.
-    pub gamepad_2: Gamepad,
+    /// Each player's, the first's first.
+    pub gamepads: [Gamepad; PLAYERS],
     /// The pointer, a light gun's.
     pub pointer: Pointer,
     /// Whether a key is held down, any but the modifiers and the function
@@ -67,12 +67,10 @@ pub trait Machine: Bus + Serialize + DeserializeOwned {
         false
     }
 
-    /// Whether its controllers are SNES pads (the Commander X16's): the
-    /// host's gamepads theirs by where their buttons are, as on a SNES, the
-    /// bottom B, the right A, the left Y and the top X, the shoulders L and
-    /// R, and no turbo.
-    fn snes_pads(&self) -> bool {
-        false
+    /// The system its controllers are mapped for, each controller's own
+    /// mapping for it; none, if it has no controllers of its own.
+    fn controls_system(&self) -> Option<System> {
+        None
     }
 
     /// A key pressed (`down`, again as it repeats) or let go.
@@ -158,13 +156,15 @@ pub trait Machine: Bus + Serialize + DeserializeOwned {
 
 /// What a machine's RAM holds at power-on. A real chip's comes up however
 /// it does, the same each time on one console and not on another; a game
-/// that clears its RAM first doesn't care, and a few don't. All 1s, $FF,
-/// unless it's said; all 0s; or as random as a real one's.
+/// that clears its RAM first doesn't care, and a few don't. All 1s, $FF;
+/// all 0s; or as random as a real one's, unless it's said, as Mesen has it.
+/// Minna no Taabou won't start with all 0s, and Hell Fighter's music waits
+/// for its first death with $FF at $7B, as all 1s has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PowerOnRam {
-    #[default]
     Ones,
     Zeros,
+    #[default]
     Random,
 }
 

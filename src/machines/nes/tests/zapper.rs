@@ -136,13 +136,9 @@ mod tests {
         let mut nes = nes();
         assert!(nes.aimed_at());
         assert!(!nes.leave_out_picture(true), "its picture left out");
-        nes.input(Input {
-            gamepad_2: crate::host::display::Gamepad {
-                a: true,
-                ..Default::default()
-            },
-            ..Input::default()
-        });
+        let mut input = Input::default();
+        input.gamepads[1].a = true;
+        nes.input(input);
         strobe(&mut nes);
         assert_eq!(nes.read(0x4017) & 0x1F, 0x08, "a NES's: the Zapper's alone");
         nes.as_famicom();

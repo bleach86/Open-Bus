@@ -310,8 +310,9 @@
         <div id="pane-controls" class="pane" hidden>
           <h2>Controls</h2>
           <p class="about">
-            Keyboard and gamepad, for both players, and the buttons that choose
-            and go back in menus.
+            Each gamepad, and the keyboard, has its own buttons for each system,
+            and for the menus. Players are numbered in the order their gamepads
+            were plugged in.
             <span class="for-desktop"
               >In a game, tap Select and Start together, or press F1
               (Ctrl+Shift+F1 on the Commander X16), for a menu with this screen
@@ -627,14 +628,32 @@
 
     <dialog id="controls-dialog" aria-labelledby="controls-title">
       <h2 id="controls-title">Controls</h2>
-      <div class="dialog-tabs">
-        <button id="controls-player-1" data-player="0">Player 1</button>
-        <button id="controls-player-2" data-player="1">Player 2</button>
+      <div id="controllers" class="dialog-tabs"></div>
+      <div class="control-choices">
+        <label
+          >For
+          <select id="controls-for">
+            <option value="nes">NES</option>
+            <option value="atari2600">Atari 2600</option>
+            <option value="atari7800">Atari 7800</option>
+            <option value="x16">Commander X16</option>
+            <option value="apple2">Apple II</option>
+            <option value="app">Open Bus: menus, fast forward</option>
+          </select></label
+        >
+        <label id="controls-labels-choice"
+          >Its buttons are printed as
+          <select id="controls-labels">
+            <option value="xbox">Xbox (A B X Y)</option>
+            <option value="nintendo">Nintendo (A on the right)</option>
+            <option value="playstation">PlayStation (✕ ○ □ △)</option>
+          </select></label
+        >
       </div>
       <ul id="control-rows" class="rows"></ul>
       <p id="control-status" class="quiet" role="status"></p>
       <p class="row-actions">
-        <button id="controls-reset">Reset to defaults</button>
+        <button id="controls-reset">Defaults for these</button>
         <button id="controls-done" class="primary">Done</button>
       </p>
     </dialog>
@@ -678,6 +697,14 @@
                 <option value="">Automatic</option>
                 <option value="controller">Controller</option>
                 <option value="zapper">Zapper</option>
+              </select></label
+            >
+            <label data-for="nes"
+              >Controllers
+              <select data-setting="pads">
+                <option value="">Automatic</option>
+                <option value="2">2</option>
+                <option value="4">4, by an adapter</option>
               </select></label
             >
             <label data-for="nes"

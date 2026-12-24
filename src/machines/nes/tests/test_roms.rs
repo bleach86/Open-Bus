@@ -522,8 +522,8 @@ mod tests {
             (2, false, true),
             (900, false, false),
         ] {
-            cpu.memory_mut().gamepad.up = up;
-            cpu.memory_mut().gamepad.start = start;
+            cpu.memory_mut().gamepads[0].up = up;
+            cpu.memory_mut().gamepads[0].start = start;
             cpu.execute(tenths * CLOCK_HZ / 10);
         }
         let (passed, ran) = (cpu.memory_mut().ram[0x38], cpu.memory_mut().ram[0x37]);

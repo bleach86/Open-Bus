@@ -6,7 +6,7 @@ mod tests {
 
     #[test]
     fn its_ram_is_as_its_said_to_be() {
-        assert_eq!(PowerOnRam::default(), PowerOnRam::Ones);
+        assert_eq!(PowerOnRam::default(), PowerOnRam::Random);
         for (name, ram) in [
             ("ones", PowerOnRam::Ones),
             ("zeros", PowerOnRam::Zeros),

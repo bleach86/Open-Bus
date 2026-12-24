@@ -1,9 +1,9 @@
-//! Gamepads, as SDL has them: the players', what each holds in the bindings'
-//! words, and, for the desktop app's library, those told to it as they
-//! change, since a webview's own idea of them is its gamepad library's, which
-//! a D-pad can get past.
+//! Gamepads, as SDL has them: the players', each by its name, what each
+//! holds in the controls' words for its buttons; and, for the desktop app,
+//! each told to it as it changes, since a webview's own idea of them is its
+//! gamepad library's, which a D-pad can get past. The app maps them.
 
-use crate::host::controls::{Action, Controls, word};
+use crate::host::display::PLAYERS;
 use sdl2::GameControllerSubsystem;
 use sdl2::controller::{Axis, GameController};
 use sdl2::event::Event;
@@ -22,24 +22,6 @@ const PUSHED: f32 = 0.5;
 /// held already before the first's told.
 const LOOK_EVERY: Duration = Duration::from_millis(4);
 const SETTLE: Duration = Duration::from_millis(150);
-
-/// What the library moves by, as it's bound (Select a game's star), and its
-/// shoulders and triggers. Its A and B, confirming and going back, aren't
-/// the game's: they're the menus', as they're bound.
-const LIBRARY: [Action; 6] = [
-    Action::Up,
-    Action::Down,
-    Action::Left,
-    Action::Right,
-    Action::Select,
-    Action::Start,
-];
-const SHOULDERS: [(&str, &str); 4] = [
-    ("leftshoulder", "previous"),
-    ("rightshoulder", "next"),
-    ("lefttrigger", "pageup"),
-    ("righttrigger", "pagedown"),
-];
 
 /// 8BitDo's SN30 Pro on a Mac, as Apple's GameController framework has it,
 /// by its buttons' labels, Nintendo's, which SDL doesn't know it for: by
@@ -86,40 +68,18 @@ impl Pad {
         }
     }
 
-    /// Whose pad it is, by its name: Sony's, Nintendo's, or, as most are
-    /// laid out, an Xbox pad's.
-    fn maker(&self) -> &'static str {
-        let name = self.controller.name().to_lowercase();
-        if [
-            "playstation",
-            "sony",
-            "dualshock",
-            "dualsense",
-            "ps3",
-            "ps4",
-            "ps5",
-        ]
-        .iter()
-        .any(|word| name.contains(word))
-        {
-            "playstation"
-        } else if ["nintendo", "switch", "pro controller", "joy-con"]
-            .iter()
-            .any(|word| name.contains(word))
-        {
-            "nintendo"
-        } else {
-            "xbox"
-        }
+    /// Its name, as SDL has it: what its mapping's kept by.
+    pub fn name(&self) -> String {
+        self.controller.name()
     }
 }
 
 /// The players' gamepads. On Android, each a player's only once it's used:
 /// a TV's remotes are gamepads to SDL too, and come first, so the first
-/// two of all there are would be them; the first two used are the players'.
+/// of all there are would be them; the first used are the players'.
 pub struct Pads {
     controllers: GameControllerSubsystem,
-    places: [Option<Pad>; 2],
+    places: [Option<Pad>; PLAYERS],
     /// Those there, on Android, not yet used.
     waiting: Vec<GameController>,
 }
@@ -132,9 +92,12 @@ impl Pads {
             .filter_map(|n| controllers.open(n).ok())
             .map(Pad::new);
         let (places, waiting) = if cfg!(target_os = "android") {
-            ([None, None], opened.map(|pad| pad.controller).collect())
+            (
+                std::array::from_fn(|_| None),
+                opened.map(|pad| pad.controller).collect(),
+            )
         } else {
-            ([opened.next(), opened.next()], Vec::new())
+            (std::array::from_fn(|_| opened.next()), Vec::new())
         };
         Pads {
             controllers,
@@ -143,31 +106,9 @@ impl Pads {
         }
     }
 
-    /// The first there is.
-    pub fn first(&self) -> Option<&Pad> {
-        self.places.iter().flatten().next()
-    }
-
-    /// What the first pad's maker prints on a face button, as it's named by
-    /// where it is (as an Xbox pad's are): on a Nintendo pad, A and B the
-    /// other way about, and X and Y; a PlayStation pad's shapes, in words.
-    pub fn label(&self, button: &str) -> Option<&'static str> {
-        let faces = match self.first().map_or("xbox", Pad::maker) {
-            "nintendo" => ["B", "A", "Y", "X"],
-            "playstation" => ["CROSS", "CIRCLE", "SQUARE", "TRIANGLE"],
-            _ => ["A", "B", "X", "Y"],
-        };
-        let at = ["a", "b", "x", "y"]
-            .iter()
-            .position(|&face| face == button)?;
-        Some(faces[at])
-    }
-
-    /// Whether `button`'s held by `player`.
-    pub fn holds(&self, player: usize, button: &str) -> bool {
-        self.places[player]
-            .as_ref()
-            .is_some_and(|pad| pad.held.contains(button))
+    /// Player `player`'s, if they have one.
+    pub fn player(&self, player: usize) -> Option<&Pad> {
+        self.places.get(player)?.as_ref()
     }
 
     /// The gamepad of instance `which`, if it's a player's.
@@ -212,9 +153,9 @@ impl Pads {
         }
     }
 
-    /// `event`, if it's a gamepad's, taken in; what it newly pressed, as a
-    /// binding, if it pressed anything.
-    pub fn take(&mut self, event: &Event) -> Option<String> {
+    /// `event`, if it's a gamepad's, taken in; what it newly pressed, if it
+    /// pressed anything: the pad's name and the button.
+    pub fn take(&mut self, event: &Event) -> Option<(String, String)> {
         match *event {
             Event::ControllerButtonDown { which, .. } => self.used(which),
             Event::ControllerAxisMotion { which, value, .. }
@@ -262,7 +203,7 @@ impl Pads {
                 for (way, pushed) in ways {
                     if pushed > PUSHED {
                         if pad.held.insert(way.clone()) {
-                            pressed = Some(format!("pad:{way}"));
+                            pressed = Some((pad.name(), way));
                         }
                     } else {
                         pad.held.remove(&way);
@@ -273,7 +214,7 @@ impl Pads {
             Event::ControllerButtonDown { which, button, .. } => {
                 let pad = self.of(which)?;
                 pad.held.insert(button.string());
-                return Some(format!("pad:{}", button.string()));
+                return Some((pad.name(), button.string()));
             }
             Event::ControllerButtonUp { which, button, .. } => {
                 self.of(which)?.held.remove(&button.string());
@@ -283,42 +224,42 @@ impl Pads {
         None
     }
 
-    /// What's held for moving around the library, on either gamepad, as a
-    /// line of words; and first, which maker's the first player's pad is,
-    /// for the library to name its buttons as they're labelled.
-    fn library(&self, controls: &Controls) -> String {
-        let mut words: Vec<&str> = Vec::new();
-        for player in 0..2 {
-            let held = |source: &str| {
-                source
-                    .strip_prefix("pad:")
-                    .is_some_and(|button| self.holds(player, button))
-            };
-            // Choosing and going back as the first player's menus' are
-            // bound, on either pad.
-            words.extend(
-                [(Action::MenuAccept, "a"), (Action::MenuBack, "b")]
-                    .into_iter()
-                    .filter(|&(action, _)| controls.holds(0, action, held))
-                    .map(|(_, word)| word),
-            );
-            words.extend(
-                LIBRARY
-                    .iter()
-                    .filter(|&&action| controls.holds(player, action, held))
-                    .map(|&action| word(action)),
-            );
-            words.extend(
-                SHOULDERS
-                    .iter()
-                    .filter(|(button, _)| self.holds(player, button))
-                    .map(|(_, name)| *name),
-            );
-        }
-        words.sort_unstable();
-        words.dedup();
-        let maker = self.first().map_or("xbox", Pad::maker);
-        format!("maker:{maker} {}", words.join(" "))
+    /// Each player's pad, for the app: its name and what's held of it, as
+    /// a line of JSON, `{"pads": [{"name": …, "held": […]}, …]}`, a player
+    /// with none `null`.
+    fn told(&self) -> String {
+        let quoted = |text: &str| {
+            let mut quoted = String::from("\"");
+            for c in text.chars() {
+                match c {
+                    '"' | '\\' => {
+                        quoted.push('\\');
+                        quoted.push(c);
+                    }
+                    c if (c as u32) < 0x20 => quoted += &format!("\\u{:04x}", c as u32),
+                    c => quoted.push(c),
+                }
+            }
+            quoted + "\""
+        };
+        let pads: Vec<String> = self
+            .places
+            .iter()
+            .map(|pad| match pad {
+                None => "null".to_string(),
+                Some(pad) => {
+                    let mut held: Vec<&String> = pad.held.iter().collect();
+                    held.sort();
+                    let held: Vec<String> = held.into_iter().map(|button| quoted(button)).collect();
+                    format!(
+                        "{{\"name\":{},\"held\":[{}]}}",
+                        quoted(&pad.name()),
+                        held.join(",")
+                    )
+                }
+            })
+            .collect();
+        format!("{{\"pads\":[{}]}}", pads.join(","))
     }
 }
 
@@ -342,7 +283,6 @@ pub fn report() {
     let _video = sdl.video().expect("SDL's video");
     let mut pads = Pads::new(sdl.game_controller().expect("SDL's game controllers"));
     let mut events = sdl.event_pump().expect("SDL's events");
-    let controls = Controls::load();
     let told_to_go = Arc::new(AtomicBool::new(false));
     let told = told_to_go.clone();
     std::thread::spawn(move || {
@@ -356,7 +296,7 @@ pub fn report() {
             pads.take(&event);
         }
         if started.elapsed() >= SETTLE {
-            let held = pads.library(&controls);
+            let held = pads.told();
             if said.as_ref() != Some(&held) {
                 let mut out = std::io::stdout();
                 if writeln!(out, "{held}").and_then(|_| out.flush()).is_err() {

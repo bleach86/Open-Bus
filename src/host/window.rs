@@ -25,9 +25,10 @@
 //! a keyboard. Closed, it tells the machine, to turn itself off.
 
 use crate::host::clock;
-use crate::host::controls::{Action, Controls, REMOTE_OK, said};
+use crate::host::controls::{Action, Controls, KEYBOARD, REMOTE_OK, Scope, System};
 use crate::host::display::{
-    CHANNELS, COPY_KEY, Display, Gamepad, Joystick, Key, PASTE_KEY, Pointer, SAMPLE_RATE, Scancode,
+    CHANNELS, COPY_KEY, Display, Gamepad, Joystick, Key, PASTE_KEY, PLAYERS, Pointer, SAMPLE_RATE,
+    Scancode,
 };
 use crate::host::fingers::{Fingers, Way};
 use crate::host::pads::{self, Pads};
@@ -95,12 +96,12 @@ pub struct Window {
     keys_held: HashSet<Keycode>,
     /// The window closed.
     closed: bool,
-    /// What's bound; everything held that a binding could say; what's been
-    /// pressed, while the host's looking; and since when Select and Start
-    /// have both been held.
+    /// What's bound; every key held, as `key:` and its name; what's been
+    /// pressed, while the host's looking, its controller's name and the
+    /// button or key; and since when Select and Start have both been held.
     controls: Controls,
     held: HashSet<String>,
-    pressed: VecDeque<String>,
+    pressed: VecDeque<(String, String)>,
     capturing: bool,
     both_held: Option<Instant>,
     /// A keypad key's own text, which it would type too: not typed.
@@ -128,8 +129,8 @@ pub struct Window {
     /// Whether the machine takes the keyboard's keys; their presses and
     /// lettings go, for it; those held, to be let go.
     raw_keys: bool,
-    /// Whether the machine's controllers are SNES pads.
-    snes_pads: bool,
+    /// The system its controllers are mapped for, if it has any.
+    system: Option<System>,
     key_changes: VecDeque<(Scancode, bool)>,
     raw_held: HashSet<Scancode>,
 }
@@ -324,7 +325,7 @@ impl Window {
             captured: false,
             title: title.to_string(),
             raw_keys: false,
-            snes_pads: false,
+            system: None,
             key_changes: VecDeque::new(),
             raw_held: HashSet::new(),
         };
@@ -336,62 +337,65 @@ impl Window {
         window
     }
 
-    /// Whether a binding's held, for `player`: a key, anyone's; a gamepad's,
-    /// their own.
-    fn is_held(&self, player: usize, source: &str) -> bool {
-        // The keyboard's all the machine's, if it takes its keys: but for
-        // what's bound to a function key (the library's F5), behind
-        // Ctrl+Shift, as Open Bus's other keys are then.
-        if self.raw_keys && source.starts_with("key:") {
-            let function = source
-                .strip_prefix("key:F")
+    /// Whether `key` is held for what's bound to it: if the machine takes
+    /// the keys, none, but a function key (the library's F5) behind
+    /// Ctrl+Shift, as Open Bus's other keys are then.
+    fn key_held(&self, key: &str) -> bool {
+        let name = format!("key:{key}");
+        if self.raw_keys {
+            let function = key
+                .strip_prefix('F')
                 .is_some_and(|n| n.parse::<u8>().is_ok());
             let either = |keys: [&str; 2]| keys.iter().any(|key| self.held.contains(*key));
             let chord = either(["key:Left Ctrl", "key:Right Ctrl"])
                 && either(["key:Left Shift", "key:Right Shift"]);
-            return function && chord && self.held.contains(source);
+            return function && chord && self.held.contains(&name);
         }
-        match source.strip_prefix("pad:") {
-            Some(button) => self.pads.holds(player, button),
-            None => self.held.contains(source),
-        }
+        self.held.contains(&name)
     }
 
-    /// A player's gamepad, as what's held is bound.
+    /// Whether `action`'s held by `player`, on their gamepad as it's mapped,
+    /// or, the first player's, on the keyboard.
+    fn player_holds(&self, player: usize, scope: Scope, action: Action) -> bool {
+        let by_pad = self.pads.player(player).is_some_and(|pad| {
+            self.controls.holds(&pad.name(), scope, action, |button| {
+                pad.held.contains(button)
+            })
+        });
+        let by_keys = player == 0
+            && self
+                .controls
+                .holds(KEYBOARD, scope, action, |key| self.key_held(key));
+        by_pad || by_keys
+    }
+
+    /// A player's gamepad, as their controller's mapped for the machine's
+    /// system; the menus' choosing and going back as it's mapped for the
+    /// app.
     fn mapped(&self, player: usize) -> Gamepad {
         let held = |action| {
-            self.controls
-                .holds(player, action, |source| self.is_held(player, source))
+            self.system
+                .is_some_and(|system| self.player_holds(player, Scope::System(system), action))
         };
-        let (a, b) = (held(Action::A), held(Action::B));
-        let (turbo_a, turbo_b) = (held(Action::TurboA), held(Action::TurboB));
-        // A NES pad's A and B, and turbo; or a SNES pad's four, by where
-        // they are, as the pad's are bound: the bottom button (A's) its B,
-        // the right (turbo A's) its A, the left (B's) its Y and the top
-        // (turbo B's) its X; no turbo.
-        let (a, b, x, y, turbo_a, turbo_b) = if self.snes_pads {
-            (turbo_a, a, turbo_b, b, false, false)
-        } else {
-            (a, b, false, false, turbo_a, turbo_b)
-        };
+        let app = |action| self.player_holds(player, Scope::App, action);
         Gamepad {
             up: held(Action::Up),
             down: held(Action::Down),
             left: held(Action::Left),
             right: held(Action::Right),
-            a,
-            b,
+            a: held(Action::A),
+            b: held(Action::B),
             select: held(Action::Select),
             start: held(Action::Start),
-            x,
-            y,
+            x: held(Action::X),
+            y: held(Action::Y),
             l: held(Action::L),
             r: held(Action::R),
-            turbo_a,
-            turbo_b,
+            turbo_a: held(Action::TurboA),
+            turbo_b: held(Action::TurboB),
             // A TV remote's OK, always, whatever's bound.
-            accept: held(Action::MenuAccept) || self.held.contains(REMOTE_OK),
-            back: held(Action::MenuBack),
+            accept: app(Action::MenuAccept) || self.key_held(REMOTE_OK),
+            back: app(Action::MenuBack),
         }
     }
 
@@ -401,13 +405,33 @@ impl Window {
         self.held_for(Action::FastForward)
     }
 
-    /// Whether what's bound to `action`, the first player's, is held, not
-    /// while it's looking for a press to bind.
+    /// Whether what's bound to `action`, the app's, is held on any
+    /// controller, not while it's looking for a press to bind.
     fn held_for(&self, action: Action) -> bool {
-        !self.capturing
-            && self
-                .controls
-                .holds(0, action, |source| self.is_held(0, source))
+        !self.capturing && (0..PLAYERS).any(|player| self.player_holds(player, Scope::App, action))
+    }
+
+    /// The first player's pad as the menus have it, whatever the system:
+    /// its D-pad and stick, and the buttons printed Select and Start (or as
+    /// its maker names them), as they are; choosing and going back as
+    /// they're mapped for the app.
+    fn menu_buttons(&self) -> Gamepad {
+        let pad = self.pads.player(0);
+        let button = |names: &[&str]| {
+            pad.is_some_and(|pad| names.iter().any(|name| pad.held.contains(*name)))
+        };
+        Gamepad {
+            up: button(&["dpup", "lefty-"]),
+            down: button(&["dpdown", "lefty+"]),
+            left: button(&["dpleft", "leftx-"]),
+            right: button(&["dpright", "leftx+"]),
+            select: button(&["back"]),
+            start: button(&["start"]),
+            accept: self.player_holds(0, Scope::App, Action::MenuAccept)
+                || self.key_held(REMOTE_OK),
+            back: self.player_holds(0, Scope::App, Action::MenuBack),
+            ..Gamepad::default()
+        }
     }
 
     /// Back to the library: by what's bound to it; or if the app opened
@@ -417,13 +441,10 @@ impl Window {
             self.both_held = None;
             return;
         }
-        if self
-            .controls
-            .holds(0, Action::Library, |source| self.is_held(0, source))
-        {
+        if self.held_for(Action::Library) {
             self.closed = true;
         }
-        let pad = self.mapped(0);
+        let pad = self.menu_buttons();
         if launched() && pad.select && pad.start {
             let since = *self.both_held.get_or_insert_with(Instant::now);
             self.closed |= since.elapsed() >= BOTH_HELD;
@@ -580,11 +601,11 @@ impl Window {
                         self.raw_held.insert(key);
                         self.key_changes.push_back((key, true));
                     }
-                    let name = format!("key:{}", keycode.name());
                     if !repeat && self.capturing && !is_fixed(keycode) {
-                        self.pressed.push_back(name.clone());
+                        self.pressed
+                            .push_back((KEYBOARD.to_string(), keycode.name()));
                     }
-                    self.held.insert(name);
+                    self.held.insert(format!("key:{}", keycode.name()));
                     if !is_modifier(keycode)
                         && function_key(keycode).is_none()
                         && !fullscreen_key(keycode, keymod)
@@ -784,8 +805,8 @@ impl Window {
                     ..
                 } if !self.captured => self.pointer.at = None,
                 event => {
-                    if let Some(source) = self.pads.take(&event).filter(|_| self.capturing) {
-                        self.pressed.push_back(source);
+                    if let Some(pressed) = self.pads.take(&event).filter(|_| self.capturing) {
+                        self.pressed.push_back(pressed);
                     }
                 }
             }
@@ -973,8 +994,8 @@ impl Display for Window {
         self.let_go_keys();
     }
 
-    fn snes_pads(&mut self, on: bool) {
-        self.snes_pads = on;
+    fn system(&mut self, system: Option<System>) {
+        self.system = system;
     }
 
     fn key_change(&mut self) -> Option<(Scancode, bool)> {
@@ -1080,9 +1101,13 @@ impl Display for Window {
     }
 
     /// The gamepad's stick, unless the D-pad or the keypad pushes it all the
-    /// way; their buttons, and the Alt keys'.
+    /// way; its buttons as mapped, and the Alt keys' and the keypad's.
     fn joystick(&self) -> Joystick {
-        let first = self.pads.first();
+        let held = |action| {
+            self.system
+                .is_some_and(|system| self.player_holds(0, Scope::System(system), action))
+        };
+        let first = self.pads.player(0);
         let pad = |button: Button| first.is_some_and(|pad| pad.held.contains(&button.string()));
         let stick = first.map_or((0.0, 0.0), |pad| pad.stick);
         let keys = |held: &[Keycode]| held.iter().any(|key| self.keypad_held.contains(key));
@@ -1103,11 +1128,11 @@ impl Display for Window {
             x,
             y,
             buttons: [
-                pad(Button::A)
+                held(Action::A)
                     || keys(&[Keycode::Kp0])
                     || self.alt_held[0]
                     || touched & touch::A != 0,
-                pad(Button::B)
+                held(Action::B)
                     || keys(&[Keycode::KpPeriod])
                     || self.alt_held[1]
                     || touched & touch::B != 0,
@@ -1128,14 +1153,14 @@ impl Display for Window {
     }
 
     fn menu_pad(&self) -> Gamepad {
-        self.mapped(0)
+        self.menu_buttons()
     }
 
-    fn gamepad_2(&self) -> Gamepad {
-        self.mapped(1)
+    fn gamepad_of(&self, player: usize) -> Gamepad {
+        self.mapped(player)
     }
 
-    fn pressed(&mut self) -> Option<String> {
+    fn pressed(&mut self) -> Option<(String, String)> {
         self.pressed.pop_front()
     }
 
@@ -1148,11 +1173,9 @@ impl Display for Window {
         Some(&mut self.controls)
     }
 
-    fn said(&self, source: &str) -> String {
-        let face = source
-            .strip_prefix("pad:")
-            .and_then(|button| self.pads.label(button));
-        face.map_or_else(|| said(source), |label| format!("PAD {label}"))
+    fn controllers(&self) -> Vec<String> {
+        let pads = (0..PLAYERS).filter_map(|player| self.pads.player(player).map(|pad| pad.name()));
+        std::iter::once(KEYBOARD.to_string()).chain(pads).collect()
     }
 
     fn hint(&self) -> Option<&'static str> {

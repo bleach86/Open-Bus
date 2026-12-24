@@ -40,6 +40,15 @@
 //! it's 0: A, B,
 //! Select, Start, Up, Down, Left, Right; then 1s. The first is the
 //! window's first gamepad and its keys; the second, its second gamepad.
+//! A game for four has the third and fourth too, as nesdev's "Four player
+//! adapters" has them. On a NES, by a Four Score: each port 24 bits, its
+//! own controller's 8, then the one behind it's (the third's at $4016, the
+//! fourth's at $4017), then a signature, $4016's a 1 its 20th bit and
+//! $4017's its 19th; then 1s. On a Famicom, in its expansion port, as the
+//! "simple" adapters have them: the third's on bit 1 of $4016 and the
+//! fourth's on bit 1 of $4017, each as a controller is, 8 bits then 1s. Its
+//! Japanese games for four read them so; Hori's adapter's own mode for four
+//! isn't here, as none of them needs it.
 //!
 //! Its picture is shown as a TV shows it, its edges hidden behind the
 //! screen's bezel, 8 dots or lines each by default: where games leave
@@ -73,34 +82,17 @@ pub mod namco163;
 pub mod palette;
 pub mod ppu;
 pub mod region;
+pub mod sachen;
 pub mod sunsoft3;
 pub mod taito;
 pub mod vrc;
 pub mod zapper;
 
-#[cfg(test)]
-mod tests {
-    mod bandai;
-    mod boards;
-    mod cartridge;
-    mod controllers;
-    mod database;
-    mod fds;
-    mod mmc5;
-    mod namco163;
-    mod nwc;
-    mod sound;
-    mod sunsoft4;
-    mod test_roms;
-    mod timing;
-    mod vrc;
-    mod zapper;
-}
-
 use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
 use crate::cpu::mos6502::{Mos6502, Variant};
-use crate::host::display::{Gamepad, SAMPLE_RATE};
+use crate::host::controls::System;
+use crate::host::display::{Gamepad, PLAYERS, SAMPLE_RATE};
 use crate::host::files;
 use crate::host::machine::{Input, Machine, Picture};
 #[cfg(not(target_arch = "wasm32"))]
@@ -125,9 +117,6 @@ pub const CLOCK_HZ: u32 = 1_789_773;
 
 /// How loud it is, of the host's full volume.
 const VOLUME: f32 = 0.85;
-/// A header, and the least a cartridge can hold: 16K and 8K.
-#[cfg(not(target_arch = "wasm32"))]
-const HEADER_AND_BLANK: usize = 16 + 0x4000 + 0x2000;
 /// The Disk System's BIOS: its name, and its size.
 const FDS_BIOS: &str = "disksys.rom";
 const FDS_BIOS_SIZE: usize = 0x2000;
@@ -169,9 +158,10 @@ struct Dma {
 /// and sound, the controls), which the machine it's loaded into has.
 #[derive(Serialize, Deserialize)]
 pub struct Nes {
-    /// Its 2K of RAM: all $FF at power-on unless it's said otherwise (see
-    /// `PowerOnRam`), as Mesen has it as an option. Minna no Taabou,
-    /// starting its NMI before its RAM, needs some $FF in it to start.
+    /// Its 2K of RAM: all $FF when it's built, then filled as it's said at
+    /// power-on (see `PowerOnRam`), random unless it's said otherwise, as
+    /// Mesen has it. Minna no Taabou, starting its NMI before its RAM,
+    /// needs some $FF in it to start.
     pub ram: Vec<u8>,
     pub ppu: Ppu,
     pub apu: Apu,
@@ -179,6 +169,14 @@ pub struct Nes {
     /// The controllers' shift registers, and whether they're latching.
     shifts: [u8; 2],
     strobe: bool,
+    /// Whether the third and fourth controllers are plugged in, and the bits
+    /// they add to each port's: what comes after its first 8 on a NES, its
+    /// bit 1 on a Famicom. Not in a state: one's taken between frames, a
+    /// game done reading them, and the next read latched anew.
+    #[serde(skip)]
+    pub four_players: bool,
+    #[serde(skip)]
+    more: [u16; 2],
     /// The last byte on the CPU's bus.
     open_bus: u8,
     /// OAM DMA; the DMC's; whether the CPU's halted for them, and the
@@ -213,9 +211,7 @@ pub struct Nes {
     #[serde(skip)]
     pub name: String,
     #[serde(skip)]
-    pub gamepad: Gamepad,
-    #[serde(skip)]
-    pub gamepad_2: Gamepad,
+    pub gamepads: [Gamepad; PLAYERS],
     /// The Zapper in the second port, if its game's played with one.
     #[serde(skip)]
     pub zapper: Option<Zapper>,
@@ -256,7 +252,9 @@ impl Nes {
     }
 
     /// A NES of `region`.
-    pub fn of(cartridge: Cartridge, region: Region) -> Self {
+    pub fn of(mut cartridge: Cartridge, region: Region) -> Self {
+        cartridge.set_cpu_hz(region.clock_hz());
+        let four_players = cartridge.four_players && !cartridge.zapper;
         Nes {
             famicom: false,
             ram: vec![0xFF; 0x800],
@@ -267,6 +265,8 @@ impl Nes {
             cartridge,
             shifts: [0; 2],
             strobe: false,
+            four_players,
+            more: [0xFFFF; 2],
             strobe_written: false,
             internal_bus: 0,
             open_bus: 0,
@@ -281,8 +281,7 @@ impl Nes {
             frame_ended: false,
             reset_held: false,
             name: String::new(),
-            gamepad: Gamepad::default(),
-            gamepad_2: Gamepad::default(),
+            gamepads: [Gamepad::default(); PLAYERS],
             colours: palette::palette(region),
             overscan: 0,
             battery_file: None,
@@ -303,21 +302,31 @@ impl Nes {
             .fold(0, |buttons, (bit, &held)| buttons | (held as u8) << bit)
     }
 
-    /// The controllers latched.
+    /// The controllers latched: on a Four Score, the third's and fourth's
+    /// after the first two's, then its signature.
     fn latch(&mut self) {
-        self.shifts = [Nes::buttons(self.gamepad), Nes::buttons(self.gamepad_2)];
+        let buttons = self.gamepads.map(Nes::buttons);
+        self.shifts = [buttons[0], buttons[1]];
+        self.more = match (self.four_players, self.famicom) {
+            (false, _) => [0xFFFF; 2],
+            (true, false) => [0x0800 | buttons[2] as u16, 0x0400 | buttons[3] as u16],
+            (true, true) => [0xFF00 | buttons[2] as u16, 0xFF00 | buttons[3] as u16],
+        };
     }
 
-    /// Controller `n`'s next bit; while latching, A's, over again.
+    /// Port `n`'s next bits; while latching, A's, over again.
     fn controller(&mut self, n: usize) -> u8 {
         if self.strobe {
             self.latch();
         }
-        let bit = self.shifts[n] & 1;
+        let (bit, more) = (self.shifts[n] & 1, self.more[n] as u8 & 1);
+        let expansion = self.four_players && self.famicom;
         if !self.strobe {
-            self.shifts[n] = self.shifts[n] >> 1 | 0x80;
+            let next = if expansion { 1 } else { more };
+            self.shifts[n] = self.shifts[n] >> 1 | next << 7;
+            self.more[n] = self.more[n] >> 1 | 0x8000;
         }
-        bit
+        if expansion { bit | more << 1 } else { bit }
     }
 
     /// $4017 with a Zapper there: its bits; a Famicom's, the second
@@ -680,8 +689,7 @@ impl Machine for Nes {
     }
 
     fn input(&mut self, input: Input) {
-        self.gamepad = input.gamepad;
-        self.gamepad_2 = input.gamepad_2;
+        self.gamepads = input.gamepads;
         if let Some(zapper) = &mut self.zapper {
             zapper.aim(input.pointer, self.overscan);
         }
@@ -693,6 +701,10 @@ impl Machine for Nes {
 
     fn rewinds(&self) -> bool {
         true
+    }
+
+    fn controls_system(&self) -> Option<System> {
+        Some(System::Nes)
     }
 
     /// Held, the PPU's reset, but for a Famicom's, and the CPU and APU
@@ -738,9 +750,9 @@ impl Machine for Nes {
         (self.ppu.region, self.apu.region) = (running.region, running.region);
         self.famicom = running.famicom;
         self.name = take(&mut running.name);
-        self.gamepad = running.gamepad;
-        self.gamepad_2 = running.gamepad_2;
+        self.gamepads = running.gamepads;
         self.zapper = running.zapper;
+        self.four_players = running.four_players;
         self.colours = take(&mut running.colours);
         self.overscan = running.overscan;
         self.battery_file = running.battery_file.take();
@@ -851,12 +863,13 @@ fn seen(overscan: usize) -> (usize, usize) {
 
 /// What's chosen of a game, over what it's known to be, each if it is: its
 /// region; whether its console's a Famicom; whether there's a Zapper in its
-/// second port.
+/// second port; whether there are four controllers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Chosen {
     pub region: Option<Region>,
     pub famicom: Option<bool>,
     pub zapper: Option<bool>,
+    pub four_players: Option<bool>,
 }
 
 /// The NES, on whichever host, with the game at `rom` (an iNES image, or a
@@ -883,6 +896,7 @@ pub fn build(rom: &str, overscan: usize, chosen: Chosen) -> Result<Mos6502<Nes>,
         .and_then(|name| region::famicoms(&name.to_string_lossy()));
     let famicom = chosen.famicom.or(named).unwrap_or(cartridge.famicom);
     cartridge.zapper = chosen.zapper.unwrap_or(cartridge.zapper);
+    cartridge.four_players = chosen.four_players.unwrap_or(cartridge.four_players);
     let mut nes = Nes::of(cartridge, region);
     if famicom {
         nes.as_famicom();
@@ -903,32 +917,6 @@ pub fn build(rom: &str, overscan: usize, chosen: Chosen) -> Result<Mos6502<Nes>,
     let mut cpu = Mos6502::with_bus(nes, Variant::Ricoh2A03, region.clock_hz());
     cpu.reset();
     Ok(cpu)
-}
-
-/// Only the controls being changed, with no game: its window closing when
-/// that's done. A cartridge of nothing, for the window to be a NES's.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn controls() {
-    let mut image = b"NES\x1A\x01\x01".to_vec();
-    image.resize(HEADER_AND_BLANK, 0);
-    let cartridge = Cartridge::new(&image).unwrap_or_else(|e| panic!("{e}"));
-    let mut cpu = Mos6502::with_bus(
-        Nes::of(cartridge, Region::Ntsc),
-        Variant::Ricoh2A03,
-        crate::cpu::DEFAULT_CLOCK_HZ,
-    );
-    cpu.memory_mut().overscan = 0;
-    let (width, height) = seen(0);
-    let window = Window::new(
-        "Open Bus: controls",
-        width,
-        height,
-        size(0, Region::Ntsc),
-        false,
-    );
-    Host::new(cpu, Box::new(window), PathBuf::new())
-        .only_controls()
-        .run();
 }
 
 /// How big its picture's shown, `overscan` hidden: its dots and lines seen,
@@ -964,4 +952,23 @@ pub fn run(
     let title = cpu.memory().title();
     let window = Window::new(&title, width, height, size(overscan, region), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(rom))).run();
+}
+
+#[cfg(test)]
+mod tests {
+    mod bandai;
+    mod boards;
+    mod cartridge;
+    mod controllers;
+    mod database;
+    mod fds;
+    mod mmc5;
+    mod namco163;
+    mod nwc;
+    mod sound;
+    mod sunsoft4;
+    mod test_roms;
+    mod timing;
+    mod vrc;
+    mod zapper;
 }

@@ -116,6 +116,7 @@ mod tests {
         mirroring: Some(Mirroring::Vertical),
         famicom: false,
         zapper: false,
+        four_players: false,
     };
 
     #[test]
@@ -1516,6 +1517,7 @@ mod tests {
             region: Some(Region::Pal),
             famicom: Some(false),
             zapper: Some(true),
+            four_players: None,
         };
         let cpu = build(rom, 0, chosen).unwrap();
         let nes = cpu.memory();

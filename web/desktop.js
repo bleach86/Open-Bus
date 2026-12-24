@@ -268,9 +268,11 @@ export const returnToGame = () => invoke('return_to_game');
 /// The running game quit, as its own Quit does: `whenGameEnds` says when it's over.
 export const quitGame = () => invoke('quit_game');
 
-/// The menus' choosing and going back, as the emulator has them bound:
-/// `{ accept, back }`, by its names for the buttons.
-export const menuButtons = () => invoke('menu_buttons');
+/// Every controller's mapping, as the emulator keeps them: its text.
+export const controllers = () => invoke('controllers');
+
+/// The mappings kept, `text` as the emulator keeps them.
+export const saveControllers = (text) => invoke('save_controllers', { text });
 
 /// A machine as the page has one, by names, as the app has it, by paths.
 const pathed = (machine) => ({
@@ -365,14 +367,16 @@ export const askStorageAccess = () => invoke('ask_storage_access');
 /// A folder chosen in the page's own list, remembered: its path.
 export const addFolder = (path) => invoke('add_folder', { path });
 
-/// `told` of what the gamepads hold for moving around the library, by name,
-/// each time that changes; and whose the first player's pad is, `maker`:
-/// xbox, playstation or nintendo.
+/// `told` of the gamepads each time what they hold changes: each player's,
+/// `{ name, held }`, what it holds as the emulator names its buttons, or
+/// `null` for a player with none.
 export const whenPads = (told) =>
     listen('pads', ({ payload }) => {
-        const words = payload.split(' ').filter(Boolean);
-        const maker = words.find((word) => word.startsWith('maker:'))?.slice('maker:'.length) ?? 'xbox';
-        told(Object.fromEntries(words.filter((word) => !word.startsWith('maker:')).map((name) => [name, true])), maker);
+        try {
+            told(JSON.parse(payload).pads);
+        } catch {
+            // Not a line it knows: nothing told.
+        }
     });
 
 /// The window fullscreen, or back as it was.
