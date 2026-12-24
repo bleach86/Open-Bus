@@ -170,9 +170,10 @@ struct Dma {
 /// and sound, the controls), which the machine it's loaded into has.
 #[derive(Serialize, Deserialize)]
 pub struct Nes {
-    /// Its 2K of RAM: all $FF at power-on unless it's said otherwise (see
-    /// `PowerOnRam`), as Mesen has it as an option. Minna no Taabou,
-    /// starting its NMI before its RAM, needs some $FF in it to start.
+    /// Its 2K of RAM: all $FF when it's built, then filled as it's said at
+    /// power-on (see `PowerOnRam`), random unless it's said otherwise, as
+    /// Mesen has it. Minna no Taabou, starting its NMI before its RAM,
+    /// needs some $FF in it to start.
     pub ram: Vec<u8>,
     pub ppu: Ppu,
     pub apu: Apu,

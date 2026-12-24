@@ -3686,7 +3686,7 @@ page('rewind').checked = localStorage.getItem('rewind') !== 'no';
 page('rewind').onchange = ({ target }) => localStorage.setItem('rewind', target.checked ? 'yes' : 'no');
 page('drive-light').checked = localStorage.getItem('driveLight') !== 'no';
 page('drive-light').onchange = ({ target }) => localStorage.setItem('driveLight', target.checked ? 'yes' : 'no');
-page('power-on-ram').value = localStorage.getItem('ram') ?? 'ones';
+page('power-on-ram').value = localStorage.getItem('ram') ?? 'random';
 page('power-on-ram').onchange = ({ target }) => localStorage.setItem('ram', target.value);
 page('x16-memory').value = localStorage.getItem('x16-memory') ?? '512';
 page('x16-memory').onchange = ({ target }) => localStorage.setItem('x16-memory', target.value);

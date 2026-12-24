@@ -158,13 +158,15 @@ pub trait Machine: Bus + Serialize + DeserializeOwned {
 
 /// What a machine's RAM holds at power-on. A real chip's comes up however
 /// it does, the same each time on one console and not on another; a game
-/// that clears its RAM first doesn't care, and a few don't. All 1s, $FF,
-/// unless it's said; all 0s; or as random as a real one's.
+/// that clears its RAM first doesn't care, and a few don't. All 1s, $FF;
+/// all 0s; or as random as a real one's, unless it's said, as Mesen has it.
+/// Minna no Taabou won't start with all 0s, and Hell Fighter's music waits
+/// for its first death with $FF at $7B, as all 1s has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PowerOnRam {
-    #[default]
     Ones,
     Zeros,
+    #[default]
     Random,
 }
 

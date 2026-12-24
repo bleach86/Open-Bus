@@ -993,13 +993,13 @@ fn command_line(app: &AppHandle, machine: &Value) -> Result<Vec<String>, String>
             .unwrap_or(false)
             .then(|| "--fast".to_string());
         // Its own settings, over the app's: what its RAM holds at power-on,
-        // if it's not the default; and its region, its console and what's
+        // if it's said; and its region, its console and what's
         // in its second port, if they're not as it's known to be.
         let chosen = library(app).settings(machine)?;
         let ram = chosen["ram"]
             .as_str()
             .or(machine["ram"].as_str())
-            .filter(|ram| ["zeros", "random"].contains(ram))
+            .filter(|ram| ["ones", "zeros", "random"].contains(ram))
             .map(|ram| format!("--ram={ram}"));
         let options = ["region", "console", "port2"]
             .into_iter()

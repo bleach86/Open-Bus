@@ -86,8 +86,9 @@ games are `.fds`.
   ROMs just work.
 - **Performance mode** (Settings → NES, or `--fast`) draws a line at a time,
   for slow computers. A few raster effects won't be exact.
-- **RAM at power-on** (Settings → NES, or `--ram`) defaults to all $FF. A few
-  games behave differently with other values, as they do on real consoles.
+- **RAM at power-on** (Settings → NES, or `--ram`) defaults to random, as on
+  a real console. A few games behave differently with other values, as they
+  do on real consoles.
 
 **Not yet supported:**
 

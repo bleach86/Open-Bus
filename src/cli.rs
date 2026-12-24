@@ -112,8 +112,8 @@ pub(crate) enum Machine {
         /// a time, less exact for it.
         #[arg(long)]
         fast: bool,
-        /// Its RAM at power-on: all 1s, $FF, as most have it; all 0s; or as
-        /// random as a real console's.
+        /// Its RAM at power-on: all 1s, $FF; all 0s; or, unless it's said,
+        /// as random as a real console's.
         #[arg(long, value_parser = choice(["ones", "zeros", "random"], PowerOnRam::parse))]
         ram: Option<PowerOnRam>,
         #[command(flatten)]
