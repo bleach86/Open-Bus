@@ -91,9 +91,6 @@ games are `.fds`.
 
 **Not yet supported:**
 
-- Konami's VRC7 (mapper 85): Lagrange Point, and Tiny Toon Adventures 2 in
-  Japan. It needs an FM synth.
-- Sachen's 8259C board (mapper 139).
 - Peripheral-only games: karaoke (mapper 188) and Oeka Kids (mapper 96).
 - The speech chip on some Jaleco boards. Those games play, but without their
   voice clips.

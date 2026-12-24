@@ -1,6 +1,7 @@
 //! The Famicom's boards with registers of their own, a few of each: Jaleco's
 //! SS88006, Taito's TC0190, TC0690, X1-005 and X1-017, Irem's G-101 and
-//! H3001, and Sunsoft-3. Their banks, mirroring, RAM and IRQs.
+//! H3001, Sunsoft-3, and Sachen's 8259C. Their banks, mirroring, RAM and
+//! IRQs.
 
 #[cfg(test)]
 mod tests {
@@ -253,5 +254,39 @@ mod tests {
         assert_eq!(cycles_to_irq(&mut cart, 100), Some(3));
         cart.cpu_write(0xD800, 0x00, 0);
         assert!(!cart.irq());
+    }
+    #[test]
+    fn sachen_8259cs_registers_picked_at_4100_its_chr_by_mesens_formula() {
+        let mut cart = cart(139, 0);
+        assert_eq!(cart.mapper_name(), "MAPPER 139 SACHEN-8259C");
+        // Picked and written over and over to $7FFF: the address & $C101.
+        let mut write = |register: u8, value: u8, at: u16| {
+            cart.cpu_write(0x4100 + at, register, 0);
+            cart.cpu_write(0x4101 + at, value, 0);
+        };
+        write(5, 2, 0);
+        write(4, 1, 0x0200);
+        write(0, 2, 0x3E00);
+        write(1, 3, 0x0002);
+        write(2, 4, 0);
+        write(3, 0x0D, 0);
+        // A 32K bank, its 8K numbers 4n up.
+        assert_eq!(prg(&mut cart), [Some(8), Some(9), Some(10), Some(11)]);
+        // 2K bank k: ((outer << 3 | register k) << 2) | k, as Mesen's
+        // Sachen8259.h has it; the register 3 bits (13, 5).
+        assert_eq!(chr(&mut cart), [80, 81, 90, 91, 100, 101, 110, 111]);
+        let pages =
+            |cart: &Cartridge| [0x2000, 0x2400, 0x2800, 0x2C00].map(|a| cart.nametable_page(a));
+        cart.cpu_write(0x4100, 7, 0);
+        cart.cpu_write(0x4101, 2, 0);
+        assert_eq!(cart.mirroring, Mirroring::Horizontal);
+        cart.cpu_write(0x4101, 4, 0);
+        assert_eq!(pages(&cart), [0, 1, 1, 1]);
+        cart.cpu_write(0x4101, 6, 0);
+        assert_eq!(pages(&cart), [0, 0, 0, 0]);
+        // Simple: every bank by register 0, vertical.
+        cart.cpu_write(0x4101, 5, 0);
+        assert_eq!(pages(&cart), [0, 1, 0, 1]);
+        assert_eq!(chr(&mut cart), [80, 81, 82, 83, 84, 85, 86, 87]);
     }
 }

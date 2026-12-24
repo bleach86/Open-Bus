@@ -73,6 +73,7 @@ pub mod namco163;
 pub mod palette;
 pub mod ppu;
 pub mod region;
+pub mod sachen;
 pub mod sunsoft3;
 pub mod taito;
 pub mod vrc;

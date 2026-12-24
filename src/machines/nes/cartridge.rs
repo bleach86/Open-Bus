@@ -67,6 +67,8 @@
 //! 26, VRC6, with its sound; 85, VRC7, with its FM sound (the OPLL, in
 //! chips/opll.rs): in vrc.rs.
 //!
+//! 139, Sachen's 8259C: in sachen.rs.
+//!
 //! 20, the Famicom Disk System: not a cartridge, but it's in the slot, and
 //! all of it, in fds.rs.
 //!
@@ -251,6 +253,7 @@ use super::jaleco::Ss88006;
 use super::mmc5::{self, Mmc5};
 use super::namco163::{CHIP_RAM, Chip, Namco163};
 use super::region::Region;
+use super::sachen::Sachen8259;
 use super::sunsoft3::Sunsoft3;
 use super::taito::{Tc0190, X1};
 use super::vrc::{Vrc, Vrc1, Vrc3, Vrc6, Vrc7, Wiring};
@@ -857,6 +860,7 @@ pub enum Mapper {
     H3001(H3001),
     Sunsoft3(Sunsoft3),
     Vrc7(Box<Vrc7>),
+    Sachen8259(Sachen8259),
 }
 
 /// Its ROMs aren't in a save state: the machine it's loaded into has
@@ -1122,6 +1126,7 @@ impl Cartridge {
             65 => Mapper::H3001(H3001::default()),
             67 => Mapper::Sunsoft3(Sunsoft3::default()),
             85 => Mapper::Vrc7(Box::new(Vrc7::new(submapper))),
+            139 => Mapper::Sachen8259(Sachen8259::default()),
             _ => return Err(format!("mapper {number}, which isn't here yet")),
         };
         // The X1s' RAM, their own, all there is.
@@ -1380,6 +1385,7 @@ impl Cartridge {
                 (*latch as usize & 0x0F) * 0x8000 + (addr & 0x7FFF)
             }
             Mapper::Caltron(caltron) => caltron.prg as usize * 0x8000 + (addr & 0x7FFF),
+            Mapper::Sachen8259(sachen) => sachen.prg_bank() * 0x8000 + (addr & 0x7FFF),
             Mapper::Vrc(vrc) => vrc.prg_bank(addr as u16, len / 0x2000) * 0x2000 + (addr & 0x1FFF),
             Mapper::Vrc1(vrc1) => {
                 vrc1.prg_bank(addr as u16, len / 0x2000) * 0x2000 + (addr & 0x1FFF)
@@ -1577,6 +1583,7 @@ impl Cartridge {
             Mapper::Namco163(namco) => namco.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
             Mapper::Vrc6(vrc6) => vrc6.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
             Mapper::Vrc7(vrc7) => vrc7.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
+            Mapper::Sachen8259(sachen) => sachen.chr_bank(addr as u16) * 0x800 + (addr & 0x7FF),
             Mapper::Tc0190(taito) => taito.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
             Mapper::X1(x1) => x1.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
             Mapper::Ss88006(jaleco) => jaleco.chr_bank(addr as u16) * 0x400 + (addr & 0x3FF),
@@ -1804,6 +1811,12 @@ impl Cartridge {
             self.written |= self.battery && chip_ram == 0 && addr & 0xF800 == 0x4800;
             return;
         }
+        if let (0x4100..=0x7FFF, Mapper::Sachen8259(sachen)) = (addr, &mut self.mapper) {
+            if let Some(mirroring) = sachen.write(addr, value) {
+                self.mirroring = mirroring;
+            }
+            return;
+        }
         if let (0x4020..=0x5FFF, Mapper::Nina03(banks)) = (addr, &mut self.mapper) {
             if addr & 0xE100 == 0x4100 {
                 (banks.prg, banks.chr) = ((value >> 3) & 1, value & 7);
@@ -1884,7 +1897,8 @@ impl Cartridge {
             | Mapper::Fds(_)
             | Mapper::Namco163(_)
             | Mapper::Bandai(_)
-            | Mapper::X1(_) => {}
+            | Mapper::X1(_)
+            | Mapper::Sachen8259(_) => {}
             Mapper::Uxrom(bank) | Mapper::Cnrom(bank) => *bank = value,
             Mapper::Latch(_) if self.board.register_at_6000() => {}
             Mapper::Vrc(vrc) => {
@@ -2177,6 +2191,9 @@ impl Cartridge {
             Mapper::Mmc5(mmc5) => mmc5.nametable_page(addr),
             Mapper::Vrc6(vrc6) => vrc6.table(addr) & 1,
             Mapper::X1(x1) => x1.table(addr).unwrap_or_else(|| self.mirroring.page(addr)),
+            Mapper::Sachen8259(sachen) => sachen
+                .table(addr)
+                .unwrap_or_else(|| self.mirroring.page(addr)),
             Mapper::Namco163(namco) => match namco.nametable(addr) {
                 Some(Ok(page)) => page,
                 _ => self.mirroring.page(addr),
@@ -2524,6 +2541,7 @@ impl Cartridge {
             Mapper::H3001(_) => (65, "IREM H3001"),
             Mapper::Sunsoft3(_) => (67, "SUNSOFT-3"),
             Mapper::Vrc7(_) => (85, "VRC7"),
+            Mapper::Sachen8259(_) => (139, "SACHEN-8259C"),
         };
         format!("MAPPER {number} {name}")
     }
