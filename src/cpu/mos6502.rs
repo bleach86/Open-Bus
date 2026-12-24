@@ -4,16 +4,6 @@
 
 pub mod instructions;
 
-#[cfg(test)]
-mod tests {
-    mod bus;
-    mod clock;
-    mod dormann;
-    mod harte;
-    mod interrupts;
-    mod wai_stp;
-}
-
 use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
 use crate::cpu::mos6502::instructions::op_codes::Opcode;
@@ -1325,4 +1315,14 @@ impl<B: Bus> Mos6502<B> {
         let high = self.pop_byte() as u16;
         (high << 8) | low
     }
+}
+
+#[cfg(test)]
+mod tests {
+    mod bus;
+    mod clock;
+    mod dormann;
+    mod harte;
+    mod interrupts;
+    mod wai_stp;
 }

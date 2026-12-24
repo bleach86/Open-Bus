@@ -28,22 +28,6 @@ pub mod rom_set;
 pub mod serial_card;
 pub mod video;
 
-#[cfg(test)]
-mod tests {
-    mod clock_card;
-    mod disk2;
-    mod disk_writing;
-    mod drives;
-    mod hard_disk;
-    mod iie;
-    mod language_card;
-    mod machine;
-    mod mockingboard;
-    mod rom_set;
-    mod save_state;
-    mod serial_card;
-}
-
 use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
 use crate::cpu::mos6502::{Mos6502, Variant};
@@ -1216,4 +1200,20 @@ pub fn run(model: Model, built: Built, text: bool, fullscreen: bool) {
         host.say(text);
     }
     host.run();
+}
+
+#[cfg(test)]
+mod tests {
+    mod clock_card;
+    mod disk2;
+    mod disk_writing;
+    mod drives;
+    mod hard_disk;
+    mod iie;
+    mod language_card;
+    mod machine;
+    mod mockingboard;
+    mod rom_set;
+    mod save_state;
+    mod serial_card;
 }

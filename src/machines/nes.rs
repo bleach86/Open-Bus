@@ -88,25 +88,6 @@ pub mod taito;
 pub mod vrc;
 pub mod zapper;
 
-#[cfg(test)]
-mod tests {
-    mod bandai;
-    mod boards;
-    mod cartridge;
-    mod controllers;
-    mod database;
-    mod fds;
-    mod mmc5;
-    mod namco163;
-    mod nwc;
-    mod sound;
-    mod sunsoft4;
-    mod test_roms;
-    mod timing;
-    mod vrc;
-    mod zapper;
-}
-
 use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
 use crate::cpu::mos6502::{Mos6502, Variant};
@@ -971,4 +952,23 @@ pub fn run(
     let title = cpu.memory().title();
     let window = Window::new(&title, width, height, size(overscan, region), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(rom))).run();
+}
+
+#[cfg(test)]
+mod tests {
+    mod bandai;
+    mod boards;
+    mod cartridge;
+    mod controllers;
+    mod database;
+    mod fds;
+    mod mmc5;
+    mod namco163;
+    mod nwc;
+    mod sound;
+    mod sunsoft4;
+    mod test_roms;
+    mod timing;
+    mod vrc;
+    mod zapper;
 }

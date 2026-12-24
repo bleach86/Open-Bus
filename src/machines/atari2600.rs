@@ -45,14 +45,6 @@ pub mod palette;
 pub mod supercharger;
 pub mod tia;
 
-#[cfg(test)]
-mod tests {
-    mod cartridge;
-    mod controllers;
-    mod machine;
-    mod tia;
-}
-
 use crate::chips::riot6532::Riot;
 use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
@@ -796,4 +788,12 @@ pub fn run(rom: &str, fullscreen: bool, region: Option<Region>) {
     let title = cpu.memory().title();
     let window = Window::new(&title, tia::WIDTH, height, size(layout), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(rom))).run();
+}
+
+#[cfg(test)]
+mod tests {
+    mod cartridge;
+    mod controllers;
+    mod machine;
+    mod tia;
 }

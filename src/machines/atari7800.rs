@@ -40,14 +40,6 @@ pub mod light_gun;
 pub mod maria;
 pub mod palette;
 
-#[cfg(test)]
-mod tests {
-    mod cartridge;
-    mod light_gun;
-    mod machine;
-    mod maria;
-}
-
 use crate::chips::pokey::Pokey;
 use crate::chips::riot6532::Riot;
 use crate::chips::tia_sound;
@@ -944,4 +936,12 @@ pub fn run(rom: &str, fullscreen: bool, region: Option<Region>) {
     let title = cpu.memory().title();
     let window = Window::new(&title, WIDTH, height(region), size(region), fullscreen);
     Host::new(cpu, Box::new(window), save_state::path(Path::new(rom))).run();
+}
+
+#[cfg(test)]
+mod tests {
+    mod cartridge;
+    mod light_gun;
+    mod machine;
+    mod maria;
 }

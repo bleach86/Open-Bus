@@ -9,12 +9,6 @@
 pub mod addressing;
 pub mod instructions;
 
-#[cfg(test)]
-mod tests {
-    mod dormann;
-    mod harte;
-}
-
 use crate::cpu::Cpu;
 use crate::cpu::bus::{Bus, Signals};
 use crate::cpu::w65c816::addressing::{Access, Mode};
@@ -750,4 +744,10 @@ impl<B: Bus> W65C816<B> {
 /// A value's mask and its top bit, as wide as `wide` has it: 16 bits or 8.
 fn widths(wide: bool) -> (u16, u16) {
     if wide { (0xFFFF, 0x8000) } else { (0xFF, 0x80) }
+}
+
+#[cfg(test)]
+mod tests {
+    mod dormann;
+    mod harte;
 }
