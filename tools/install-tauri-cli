@@ -65,7 +65,9 @@ if [ -n "$target" ] && curl -fsSL --retry 3 -o "$fetched/$target" "$url"; then
         *.zip) if command -v unzip >/dev/null; then
             unzip -q -o "$fetched/$target" -d "$fetched"
         else
-            pwsh -NoProfile -Command "Expand-Archive -Force '$fetched/$target' '$fetched'"
+            # PowerShell's own: it takes Windows's paths, not Git Bash's.
+            pwsh -NoProfile -Command \
+                "Expand-Archive -Force '$(cygpath -w "$fetched/$target")' '$(cygpath -w "$fetched")'"
         fi ;;
     esac
     for program in cargo-tauri cargo-tauri.exe; do
