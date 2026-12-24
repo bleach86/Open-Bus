@@ -14,8 +14,8 @@
 
 use crate::cpu::Cpu;
 use crate::host::clock;
-use crate::host::controls::{ACTIONS, Action, BUTTONS, Controls, REMOTE_OK, is_stick, name};
-use crate::host::display::{COPY_KEY, Display, Gamepad, Key, PASTE_KEY};
+use crate::host::controls::{Action, Controls, KEYBOARD, LABELS, REMOTE_OK, Scope, System};
+use crate::host::display::{COPY_KEY, Display, Gamepad, Key, PASTE_KEY, PLAYERS};
 use crate::host::files;
 use crate::host::machine::{Input, Machine};
 use crate::host::notice;
@@ -30,45 +30,67 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-/// The controls being changed: whose; which entry's chosen, and whether it's
-/// waiting for a press to bind to it; as they were, to go back to; and
-/// whether that's all that's running.
+/// The controls being changed: whose, the controller `controller` of those
+/// there; which entry's chosen, and whether it's waiting for a press to
+/// bind to it; the system the machine's is; and as they were, to go back to.
 struct Changing {
-    player: usize,
+    controller: usize,
     at: usize,
     waiting: bool,
+    system: Option<System>,
     before: Controls,
-    alone: bool,
 }
 
 /// What's on the controls' list: an action, to bind; or what to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Entry {
-    Bind(Action),
-    OtherPlayer,
+    Bind(Scope, Action),
+    Labels,
+    NextController,
     Defaults,
     Done,
     Cancel,
 }
 
 impl Changing {
-    /// What's on its list: the first player has the way back and
-    /// fast-forward too.
-    fn entries(&self) -> Vec<Entry> {
-        let actions = if self.player == 0 {
-            &ACTIONS[..]
-        } else {
-            &ACTIONS[..BUTTONS]
-        };
-        let mut entries: Vec<Entry> = actions.iter().map(|&action| Entry::Bind(action)).collect();
+    /// What's on its list: the system's actions, the app's, and for a
+    /// gamepad, what's printed on its buttons.
+    fn entries(&self, keyboard: bool) -> Vec<Entry> {
+        let scopes = self
+            .system
+            .map(Scope::System)
+            .into_iter()
+            .chain([Scope::App]);
+        let mut entries: Vec<Entry> = scopes
+            .flat_map(|scope| {
+                scope
+                    .actions()
+                    .iter()
+                    .map(move |&action| Entry::Bind(scope, action))
+            })
+            .collect();
+        if !keyboard {
+            entries.push(Entry::Labels);
+        }
         entries.extend([
-            Entry::OtherPlayer,
+            Entry::NextController,
             Entry::Defaults,
             Entry::Done,
             Entry::Cancel,
         ]);
         entries
     }
+}
+
+/// What's printed on a button, as the host's own font can show it: its
+/// letters, PlayStation's shapes by name.
+fn plain(said: &str) -> String {
+    said.replace('✕', "CROSS")
+        .replace('○', "CIRCLE")
+        .replace('□', "SQUARE")
+        .replace('△', "TRIANGLE")
+        .replace('−', "-")
+        .to_uppercase()
 }
 
 /// The menu over a game, paused: what's on it, which is chosen, and the
@@ -120,9 +142,9 @@ const RESET_FRAMES: u32 = 6;
 /// The function keys while they're changing, and what cancels it; about how
 /// many frames a second they're shown at.
 const CONTROLS_KEY: u8 = 6;
-const NEXT_PLAYER_KEY: u8 = 7;
+const NEXT_CONTROLLER_KEY: u8 = 7;
 const DEFAULTS_KEY: u8 = 8;
-const CANCEL: &str = "key:Escape";
+const CANCEL: &str = "Escape";
 const FRAMES_A_SECOND: u32 = 60;
 
 /// How far behind its clock a machine is before it leaves out a picture, if
@@ -229,7 +251,7 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
         let has_mouse = cpu.memory_mut().has_mouse();
         display.mouse(has_mouse);
         display.raw_keys(cpu.memory_mut().raw_keys());
-        display.snes_pads(cpu.memory_mut().snes_pads());
+        display.system(cpu.memory_mut().controls_system());
         let moments =
             (REWIND.load(Ordering::Relaxed) && cpu.memory_mut().rewinds()).then(VecDeque::new);
         Host {
@@ -268,35 +290,27 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
         self
     }
 
-    /// Only the controls, for the window to close when they're done, as
-    /// `cpu_emu controls` is.
-    pub fn only_controls(mut self) -> Self {
-        self.notice = None;
-        self.change_controls(true);
-        self
-    }
-
     /// F6: the machine paused, and the controls changed, a press each.
-    fn change_controls(&mut self, alone: bool) {
+    fn change_controls(&mut self) {
+        let system = self.cpu.memory_mut().controls_system();
         let Some(controls) = self.display.controls() else {
             return;
         };
         let before = controls.clone();
         self.display.capture(true);
         self.changing = Some(Changing {
-            player: 0,
+            controller: 0,
             at: 0,
             waiting: false,
+            system,
             before,
-            alone,
         });
     }
 
-    /// The controls done with: kept, or put back as they were. Whether the
-    /// window's to close.
-    fn stop_changing(&mut self, keep: bool) -> bool {
+    /// The controls done with: kept, or put back as they were.
+    fn stop_changing(&mut self, keep: bool) {
         let Some(changing) = self.changing.take() else {
-            return false;
+            return;
         };
         self.display.capture(false);
         if let Some(controls) = self.display.controls() {
@@ -309,13 +323,26 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
                 *controls = changing.before;
             }
         }
-        changing.alone
+    }
+
+    /// The controller being changed, by name, and its place among those
+    /// there; the first, if it's gone.
+    fn changing_controller(&mut self) -> Option<(usize, String)> {
+        let controllers = self.display.controllers();
+        let changing = self.changing.as_mut()?;
+        if changing.controller >= controllers.len() {
+            (changing.controller, changing.at, changing.waiting) = (0, 0, false);
+        }
+        let name = controllers.get(changing.controller)?.clone();
+        Some((changing.controller, name))
     }
 
     /// A frame of changing them: the machine stands still, and the time it
     /// would have taken is let go, for it not to rush to catch up after. Up
-    /// and down the list by a gamepad or the keys, A or Return to choose,
-    /// B or Escape to cancel; an action chosen, the next press bound to it.
+    /// and down the list by the controller's D-pad or the arrow keys, its
+    /// choosing button or Return to choose, its going back or Escape to
+    /// cancel; an action chosen, the next press of that controller bound to
+    /// it.
     fn changing_frame(&mut self) -> bool {
         self.cycles += (self.cpu.clock_hz() / FRAMES_A_SECOND) as u64;
         self.show();
@@ -323,55 +350,60 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
         while let Some(key) = self.display.function_key() {
             match key {
                 CONTROLS_KEY => done = Some(true),
-                NEXT_PLAYER_KEY => self.choose_entry(Entry::OtherPlayer),
+                NEXT_CONTROLLER_KEY => self.choose_entry(Entry::NextController),
                 DEFAULTS_KEY => self.choose_entry(Entry::Defaults),
                 _ => {}
             }
         }
-        while let Some(source) = self.display.pressed() {
+        while let Some((from, button)) = self.display.pressed() {
+            let Some((_, controller)) = self.changing_controller() else {
+                break;
+            };
+            let keyboard = from == KEYBOARD;
             let Some(changing) = &mut self.changing else {
                 break;
             };
-            let entries = changing.entries();
+            let entries = changing.entries(controller == KEYBOARD);
             if changing.waiting {
-                changing.waiting = false;
-                // A TV remote's OK, which isn't bound: nothing bound, as
-                // Escape, the remote having none.
-                if source == CANCEL || source == REMOTE_OK {
+                // Escape, or a TV remote's OK, which isn't bound: nothing
+                // bound. Another controller's press: nothing, still waiting.
+                if keyboard && (button == CANCEL || button == REMOTE_OK) {
+                    changing.waiting = false;
                     continue;
                 }
-                let (player, Entry::Bind(action)) = (changing.player, entries[changing.at]) else {
+                if from != controller {
+                    continue;
+                }
+                changing.waiting = false;
+                let Entry::Bind(scope, action) = entries[changing.at] else {
                     continue;
                 };
-                if matches!(entries[changing.at + 1], Entry::Bind(_)) {
+                if matches!(entries[changing.at + 1], Entry::Bind(..)) {
                     changing.at += 1;
                 }
                 if let Some(controls) = self.display.controls() {
-                    controls.bind(player, action, &source);
+                    controls.bind(&controller, scope, action, &button);
                 }
                 continue;
             }
-            // Choosing and going back as the menus' are bound, as they are
-            // now; and by the keyboard, and a TV remote's OK, always.
-            let mut bound = |action| {
-                self.display
-                    .controls()
-                    .is_some_and(|controls| controls.of(0, action).contains(&source.as_str()))
+            // Choosing and going back as the menus' are mapped on the
+            // controller pressed; and by the keyboard's Return and Escape,
+            // and a TV remote's OK, always.
+            let mut mapped = |action| {
+                self.display.controls().is_some_and(|controls| {
+                    controls.of(&from, Scope::App, action).contains(&button)
+                })
             };
-            let (accept, back) = (
-                source == "key:Return" || source == REMOTE_OK || bound(Action::MenuAccept),
-                source == CANCEL || bound(Action::MenuBack),
-            );
+            let accept = keyboard && (button == "Return" || button == REMOTE_OK)
+                || mapped(Action::MenuAccept);
+            let back = keyboard && button == CANCEL || mapped(Action::MenuBack);
             let Some(changing) = &mut self.changing else {
                 break;
             };
-            match source.as_str() {
-                "key:Up" | "pad:dpup" | "pad:lefty-" => {
-                    changing.at = (changing.at + entries.len() - 1) % entries.len()
-                }
-                "key:Down" | "pad:dpdown" | "pad:lefty+" => {
-                    changing.at = (changing.at + 1) % entries.len()
-                }
+            let count = entries.len();
+            match button.as_str() {
+                "Up" | "dpup" | "lefty-" => changing.at = (changing.at + count - 1) % count,
+                "Down" | "dpdown" | "lefty+" => changing.at = (changing.at + 1) % count,
                 _ if accept => match entries[changing.at] {
                     Entry::Done => done = Some(true),
                     Entry::Cancel => done = Some(false),
@@ -388,58 +420,103 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
             self.stop_changing(false);
             return false;
         }
-        match done {
-            Some(keep) => !self.stop_changing(keep),
-            None => true,
+        if let Some(keep) = done {
+            self.stop_changing(keep);
         }
+        true
     }
 
     /// An entry of the controls' list chosen: an action to wait for a press
-    /// for, the other player's list, or this one's defaults.
+    /// for, the pad's labels, the next controller's list, or this one's
+    /// defaults.
     fn choose_entry(&mut self, entry: Entry) {
+        let Some((at, controller)) = self.changing_controller() else {
+            return;
+        };
+        let count = self.display.controllers().len();
         let Some(changing) = &mut self.changing else {
             return;
         };
-        let player = changing.player;
+        let system = changing.system;
         match entry {
-            Entry::Bind(_) => changing.waiting = true,
-            Entry::OtherPlayer => {
-                (changing.player, changing.at, changing.waiting) = (1 - player, 0, false)
+            Entry::Bind(..) => changing.waiting = true,
+            Entry::NextController => {
+                (changing.controller, changing.at, changing.waiting) = ((at + 1) % count, 0, false)
+            }
+            Entry::Labels => {
+                if let Some(controls) = self.display.controls() {
+                    let now = controls.labels(&controller);
+                    let next = LABELS
+                        [(LABELS.iter().position(|&l| l == now).unwrap_or(0) + 1) % LABELS.len()];
+                    controls.set_labels(&controller, next);
+                }
             }
             Entry::Defaults => {
                 if let Some(controls) = self.display.controls() {
-                    controls.reset(player);
+                    for scope in system.map(Scope::System).into_iter().chain([Scope::App]) {
+                        controls.reset(&controller, scope);
+                    }
                 }
             }
             Entry::Done | Entry::Cancel => {}
         }
     }
 
-    /// The controls' panel: each action and what's bound to it, and what
-    /// else there is to do.
+    /// The controls' panel: the controller, each action and what's bound to
+    /// it, as it's printed on that controller, and what else there is to do.
     fn changing_lines(&mut self) -> Option<Vec<String>> {
+        let (place, controller) = self.changing_controller()?;
+        let controllers = self.display.controllers();
         let changing = self.changing.as_ref()?;
-        let (player, at, waiting, entries) = (
-            changing.player,
-            changing.at,
-            changing.waiting,
-            changing.entries(),
-        );
+        let keyboard = controller == KEYBOARD;
+        let (at, waiting, entries) = (changing.at, changing.waiting, changing.entries(keyboard));
         let controls = self.display.controls()?.clone();
-        let mut lines = vec![format!("PLAYER {} CONTROLS", player + 1)];
-        for (place, &entry) in entries.iter().enumerate() {
-            let marker = if place == at { ">" } else { " " };
+        let labels = controls.labels(&controller);
+        let say = |button: &str| {
+            if keyboard {
+                button.to_uppercase()
+            } else {
+                plain(&labels.say(button))
+            }
+        };
+        let short = |name: &str| name.chars().take(28).collect::<String>().to_uppercase();
+        let whose = if keyboard {
+            "KEYBOARD, PLAYER 1".to_string()
+        } else {
+            format!("{}, PLAYER {}", short(&controller), place)
+        };
+        let mut lines = vec![format!("CONTROLS: {whose}")];
+        let mut scope_before = None;
+        for (entry_at, &entry) in entries.iter().enumerate() {
+            let marker = if entry_at == at { ">" } else { " " };
+            if let Entry::Bind(scope, _) = entry
+                && scope_before != Some(scope)
+            {
+                lines.push(match scope {
+                    Scope::System(system) => system.title().to_uppercase(),
+                    Scope::App => "OPEN BUS".to_string(),
+                });
+                scope_before = Some(scope);
+            }
             lines.push(match entry {
-                Entry::Bind(action) => {
+                Entry::Bind(scope, action) => {
                     let bound: Vec<String> = controls
-                        .of(player, action)
+                        .of(&controller, scope, action)
                         .iter()
-                        .filter(|source| !is_stick(source))
-                        .map(|source| self.display.said(source))
+                        .map(|b| say(b))
                         .collect();
-                    format!("{marker}{:8}{}", name(action), bound.join(", "))
+                    let bound = if bound.is_empty() {
+                        "NOTHING".to_string()
+                    } else {
+                        bound.join(", ")
+                    };
+                    format!("{marker}{:15}{bound}", scope.name(action).to_uppercase())
                 }
-                Entry::OtherPlayer => format!("{marker}PLAYER {}", 2 - player),
+                Entry::Labels => format!("{marker}{:15}{}", "LABELS", labels.word().to_uppercase()),
+                Entry::NextController => {
+                    let next = &controllers[(place + 1) % controllers.len()];
+                    format!("{marker}NEXT: {}", short(next))
+                }
                 Entry::Defaults => format!("{marker}DEFAULTS"),
                 Entry::Done => format!("{marker}DONE"),
                 Entry::Cancel => format!("{marker}CANCEL"),
@@ -447,7 +524,11 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
         }
         lines.push(String::new());
         lines.push(match (waiting, entries[at]) {
-            (true, Entry::Bind(action)) => format!("PRESS FOR {}, ESC TO STOP", name(action)),
+            (true, Entry::Bind(scope, action)) => format!(
+                "PRESS {} FOR {}, ESC TO STOP",
+                if keyboard { "A KEY" } else { "A BUTTON ON IT" },
+                scope.name(action).to_uppercase()
+            ),
             _ => self.menu_hint().replace("BACK", "CANCEL"),
         });
         Some(lines)
@@ -578,7 +659,7 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
                 Item::Paste => self.paste(),
                 Item::Copy => self.copy(),
                 Item::Reset => self.resetting = RESET_FRAMES,
-                Item::Controls => self.change_controls(false),
+                Item::Controls => self.change_controls(),
                 Item::Quit => self.display.close(),
             }
         }
@@ -621,24 +702,22 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
         (cycles > 0 && (rate - refresh).abs() < IN_STEP).then_some(refresh)
     }
 
-    /// What chooses and goes back in a menu, as they're bound, for the foot
-    /// of one: the gamepad's, as the controls name them.
+    /// What chooses and goes back in a menu, for the foot of one: the
+    /// buttons they're mapped to on the first player's gamepad, as they're
+    /// printed on it; with none, the keyboard's.
     fn menu_hint(&mut self) -> String {
-        let mut named = |action, or: &str| {
-            let source = self.display.controls().and_then(|controls| {
-                controls
-                    .of(0, action)
-                    .into_iter()
-                    .find(|source| source.starts_with("pad:"))
-                    .map(str::to_string)
+        let pad = self.display.controllers().into_iter().nth(1);
+        let mut named = |action, key: &str| {
+            let controls = self.display.controls();
+            let said = pad.as_ref().zip(controls).and_then(|(pad, controls)| {
+                let button = controls.of(pad, Scope::App, action).into_iter().next()?;
+                Some(plain(&controls.labels(pad).say(&button)))
             });
-            source.map_or(or.to_string(), |source| self.display.said(&source))
+            said.unwrap_or_else(|| key.to_string())
         };
-        format!(
-            "{}: CHOOSE  {}: BACK",
-            named(Action::MenuAccept, "A"),
-            named(Action::MenuBack, "B")
-        )
+        let choose = named(Action::MenuAccept, "RETURN");
+        let back = named(Action::MenuBack, "ESC");
+        format!("{choose}: CHOOSE  {back}: BACK")
     }
 
     /// A frame: false once the window's closed, the machine put away.
@@ -728,17 +807,20 @@ impl<C: Cpu<Bus: Machine> + Serialize + DeserializeOwned> Host<C> {
         if self.menu_asked(asking, &mut gamepad) && !self.display.text_only() {
             self.open_menu();
         }
+        let mut gamepads = [gamepad; PLAYERS];
+        for (player, pad) in gamepads.iter_mut().enumerate().skip(1) {
+            *pad = self.display.gamepad_of(player).turbo(self.frames);
+        }
         self.cpu.memory_mut().input(Input {
             joystick: self.display.joystick(),
-            gamepad,
-            gamepad_2: self.display.gamepad_2().turbo(self.frames),
+            gamepads,
             pointer: self.display.pointer(),
             key_down: self.display.key_down(),
         });
         while let Some(key) = self.display.function_key() {
             match key {
                 MENU_KEY if !self.display.text_only() => self.open_menu(),
-                CONTROLS_KEY => self.change_controls(false),
+                CONTROLS_KEY => self.change_controls(),
                 2 => self.save_state(),
                 3 => self.debug = !self.debug,
                 4 => self.load_state(),

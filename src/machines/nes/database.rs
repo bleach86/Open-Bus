@@ -39,6 +39,9 @@ pub struct Known {
     pub famicom: bool,
     /// Whether it's played with a Zapper, its controller type 8.
     pub zapper: bool,
+    /// Whether it's for four players: its controller type 2, a Four Score,
+    /// or 3, a Famicom's adapter for four.
+    pub four_players: bool,
 }
 
 impl Known {
@@ -91,6 +94,7 @@ pub(super) fn game(line: &'static str) -> Option<(u32, Known)> {
         mirroring,
         famicom: fields[1] == "Famicom",
         zapper: fields[13] == "8",
+        four_players: matches!(fields[13], "2" | "3"),
     };
     Some((crc, known))
 }

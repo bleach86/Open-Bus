@@ -66,10 +66,9 @@ fn main() {
     let mut cycles = 0u64;
     let mut bytes = Vec::new();
     for frame in 0..args.frames {
-        cpu.memory_mut().input(Input {
-            gamepad: pad(frame),
-            ..Default::default()
-        });
+        let mut input = Input::default();
+        input.gamepads[0] = pad(frame);
+        cpu.memory_mut().input(input);
         let (start, clock) = (Instant::now(), cpu.clock());
         cpu.run_frame();
         took += start.elapsed().as_secs_f64();

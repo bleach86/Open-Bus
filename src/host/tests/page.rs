@@ -87,12 +87,15 @@ mod tests {
     #[test]
     fn what_the_page_is_told_reaches_the_machine() {
         let (mut host, page) = host();
-        page.borrow_mut().gamepad.start = true;
-        page.borrow_mut().gamepad_2.b = true;
+        page.borrow_mut().gamepads[0].start = true;
+        page.borrow_mut().gamepads[1].b = true;
         host.frame();
-        assert!(host.cpu.memory_mut().gamepad.start, "the gamepad not given");
         assert!(
-            host.cpu.memory_mut().gamepad_2.b,
+            host.cpu.memory_mut().gamepads[0].start,
+            "the gamepad not given"
+        );
+        assert!(
+            host.cpu.memory_mut().gamepads[1].b,
             "the second gamepad not given"
         );
         page.borrow_mut().reset = true;

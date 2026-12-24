@@ -1,4 +1,4 @@
-use crate::host::controls::{Controls, said};
+use crate::host::controls::{Controls, System};
 
 /// The host's sound: frames a second, for every machine; each frame its
 /// channels' samples, left then right.
@@ -54,8 +54,8 @@ pub trait Display {
     /// A frame gone by with nothing to show: what's come in still taken in.
     fn no_picture(&mut self) {}
 
-    /// The second player's, as the first's.
-    fn gamepad_2(&self) -> Gamepad {
+    /// Another player's, `player` 1 to 3, as the first's.
+    fn gamepad_of(&self, _player: usize) -> Gamepad {
         Gamepad::default()
     }
 
@@ -75,9 +75,9 @@ pub trait Display {
     /// them the gamepads' then.
     fn raw_keys(&mut self, _on: bool) {}
 
-    /// Whether the machine's controllers are SNES pads, as `Machine`'s
-    /// `snes_pads` says: its gamepads theirs by where their buttons are.
-    fn snes_pads(&mut self, _on: bool) {}
+    /// The system the machine's controllers are mapped for, as `Machine`'s
+    /// `controls_system` says.
+    fn system(&mut self, _system: Option<System>) {}
 
     /// Whether the game's held still from outside, as Android's own menus
     /// over it hold it: the machine standing still till it's let go.
@@ -131,10 +131,17 @@ pub trait Display {
         None
     }
 
-    /// The next thing pressed, as a binding, if it's looking: a key, or a
-    /// button of either gamepad. For the host, to bind.
-    fn pressed(&mut self) -> Option<String> {
+    /// The next thing pressed, if it's looking: its controller's name (the
+    /// keyboard's `KEYBOARD`) and the button or key, as the controls name
+    /// them. For the host, to bind.
+    fn pressed(&mut self) -> Option<(String, String)> {
         None
+    }
+
+    /// The controllers there: the keyboard, then each player's gamepad,
+    /// by name.
+    fn controllers(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Whether it can be closed by what's shown in it, as a window can; and
@@ -151,12 +158,6 @@ pub trait Display {
     /// Its controls, if it's a display whose can be changed.
     fn controls(&mut self) -> Option<&mut Controls> {
         None
-    }
-
-    /// What's said of a binding on the screen: a gamepad's face buttons, by
-    /// what's printed on them, if it knows the pad.
-    fn said(&self, source: &str) -> String {
-        said(source)
     }
 
     /// What's to be said of it as a game starts, if anything is.
@@ -244,6 +245,10 @@ impl Scancode {
         Scancode(0x39 + n)
     }
 }
+
+/// The players there can be, each a gamepad: four, as a console's adapter
+/// for four has them (the NES's Four Score).
+pub const PLAYERS: usize = 4;
 
 /// A gamepad as a console has it: its D-pad, its A and B, its Select and
 /// Start, each held or not; a SNES pad's X and Y and its shoulders, L and R,

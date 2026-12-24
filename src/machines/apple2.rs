@@ -47,6 +47,7 @@ mod tests {
 use crate::cpu::Cpu;
 use crate::cpu::bus::Bus;
 use crate::cpu::mos6502::{Mos6502, Variant};
+use crate::host::controls::System;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::host::display::Display;
 use crate::host::display::{Joystick, Key};
@@ -742,6 +743,10 @@ impl Bus for Apple2 {
 }
 
 impl Machine for Apple2 {
+    fn controls_system(&self) -> Option<System> {
+        Some(System::Apple2)
+    }
+
     fn picture(&mut self) -> Picture<'_> {
         Picture {
             pixels: &self.picture,

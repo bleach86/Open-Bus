@@ -165,10 +165,9 @@ mod tests {
             r: true,
             ..Gamepad::default()
         };
-        x16.input(Input {
-            gamepad: held,
-            ..Input::default()
-        });
+        let mut input = Input::default();
+        input.gamepads[0] = held;
+        x16.input(input);
         x16.write(VIA1_DDRA, 0x0C); // the latch and the clock, outputs
         x16.write(VIA1_PA, 0x04);
         x16.write(VIA1_PA, 0x00);

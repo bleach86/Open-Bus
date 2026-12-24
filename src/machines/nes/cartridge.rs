@@ -893,6 +893,9 @@ pub struct Cartridge {
     /// Whether the database knows it as a Zapper's game.
     #[serde(skip)]
     pub zapper: bool,
+    /// Whether it knows it as a game for four players, each a controller.
+    #[serde(skip)]
+    pub four_players: bool,
     /// The board its MMC3 is on: as the ROMs are, not in a save state.
     #[serde(skip)]
     pub board: Board,
@@ -1214,6 +1217,7 @@ impl Cartridge {
             region,
             famicom: known.is_some_and(|known| known.famicom),
             zapper: known.is_some_and(|known| known.zapper),
+            four_players: known.is_some_and(|known| known.four_players),
             board,
             sprite_fetch: false,
             prg_pages: None,
@@ -1237,6 +1241,7 @@ impl Cartridge {
             region: None,
             famicom: true,
             zapper: false,
+            four_players: false,
             board: Board::Plain,
             sprite_fetch: false,
             prg_pages: None,

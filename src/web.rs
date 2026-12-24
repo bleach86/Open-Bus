@@ -190,14 +190,15 @@ fn model(name: &str) -> Result<Model, String> {
 impl Emulator {
     /// The NES, with the game `rom`, and what's chosen of it, each if it
     /// is, else "": its `region`, ntsc or pal; its `console`, nes or
-    /// famicom; its second `port`, controller or zapper; its `ram` at
-    /// power-on, ones, zeros or random.
+    /// famicom; its second `port`, controller or zapper; its `pads`, 2 or
+    /// 4; its `ram` at power-on, ones, zeros or random.
     pub fn nes(
         rom: &str,
         overscan: usize,
         region: &str,
         console: &str,
         port: &str,
+        pads: &str,
         ram: &str,
     ) -> Result<Emulator, String> {
         let either = |said: &str, no: &str, yes: &str| match said {
@@ -213,6 +214,7 @@ impl Emulator {
             },
             famicom: either(console, "nes", "famicom")?,
             zapper: either(port, "controller", "zapper")?,
+            four_players: either(pads, "2", "4")?,
         };
         let mut cpu = nes::build(rom, overscan, chosen)?;
         if !ram.is_empty() {
@@ -540,15 +542,15 @@ impl Emulator {
         self.page.borrow_mut().copied.take()
     }
 
-    /// The controls as they are: each gamepad's a bit each, up, down, left,
-    /// right, A, B, Select, Start, turbo A and turbo B; and whether
-    /// fast-forward's held, and rewind. A number each, as the page calls it
-    /// every frame, not an object to be made and taken apart.
+    /// The controls as they are: each player's gamepad, the first's first,
+    /// a bit each, up, down, left, right, A, B, Select, Start, turbo A and
+    /// turbo B, the menus' choosing and going back, and a SNES pad's X, Y,
+    /// L and R; and whether fast-forward's held, and rewind. Numbers, as the
+    /// page calls it every frame, not objects to be made and taken apart.
     #[allow(clippy::too_many_arguments)]
     pub fn controls(
         &self,
-        gamepad: u16,
-        gamepad_2: u16,
+        gamepads: &[u16],
         x: f32,
         y: f32,
         buttons: u8,
@@ -568,12 +570,10 @@ impl Emulator {
                 b: held(5),
                 select: held(6),
                 start: held(7),
-                // The page's touch and pads give a NES pad's: none of a
-                // SNES pad's own.
-                x: false,
-                y: false,
-                l: false,
-                r: false,
+                x: held(12),
+                y: held(13),
+                l: held(14),
+                r: held(15),
                 turbo_a: held(8),
                 turbo_b: held(9),
                 accept: held(10),
@@ -581,8 +581,9 @@ impl Emulator {
             }
         };
         let page = &mut self.page.borrow_mut();
-        page.gamepad = pad(gamepad);
-        page.gamepad_2 = pad(gamepad_2);
+        for (player, &bits) in page.gamepads.iter_mut().zip(gamepads) {
+            *player = pad(bits);
+        }
         page.joystick = Joystick {
             x,
             y,

@@ -124,6 +124,10 @@ pub(crate) enum Machine {
         /// What's in its second port, not as the game's known to be.
         #[arg(long, value_parser = choice(["controller", "zapper"], |name| Some(name == "zapper")))]
         port2: Option<bool>,
+        /// How many controllers it has, 2 or 4 (by a Four Score, or a
+        /// Famicom's expansion port), not as the game's known to be.
+        #[arg(long, value_parser = choice(["2", "4"], |pads| Some(pads == "4")))]
+        pads: Option<bool>,
     },
     /// The Atari 2600.
     ///
@@ -200,20 +204,19 @@ pub(crate) enum Machine {
         #[arg(long, value_parser = choice(machines::x16::CHIPS, Chip::parse), default_value = "w65c02")]
         cpu: Chip,
     },
-    /// The screen that changes the controls, alone.
-    ///
-    /// As F6 has it in a game: they're for every machine.
-    Controls,
     /// What the gamepads hold, told as it changes: for the app's library.
     ///
     /// No window: a line on standard output for each change, till standard
     /// input closes.
     Pads,
-    /// The controls as they're bound: for the app's library.
+    /// The controllers' mappings, as they're kept: for the app.
     ///
-    /// As they're kept, a line each, for the library to choose and go back
-    /// by the menus'.
-    Bound,
+    /// Written on standard output; or, with --save, read from standard
+    /// input and kept.
+    Controllers {
+        #[arg(long)]
+        save: bool,
+    },
     /// What's known of games: for the app's library.
     ///
     /// Each named on standard input, a line each: its CRC, mapper or
@@ -355,11 +358,13 @@ pub fn run(args: Vec<String>) {
             region,
             console,
             port2,
+            pads,
         }) => {
             let chosen = machines::nes::Chosen {
                 region: region.region,
                 famicom: console,
                 zapper: port2,
+                four_players: pads,
             };
             let ram = ram.unwrap_or_default();
             machines::nes::run(&rom, fullscreen, overscan as usize, chosen, fast, ram);
@@ -405,9 +410,17 @@ pub fn run(args: Vec<String>) {
             };
             x16(rom, game, drive, cart, ram, cpu, fullscreen)
         }
-        Some(Machine::Controls) => machines::nes::controls(),
         Some(Machine::Pads) => host::pads::report(),
-        Some(Machine::Bound) => print!("{}", host::controls::Controls::load().text()),
+        Some(Machine::Controllers { save: false }) => {
+            print!("{}", host::controls::Controls::load().text())
+        }
+        Some(Machine::Controllers { save: true }) => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .expect("the controls on standard input");
+            let controls = host::controls::Controls::parse(&text);
+            controls.save().expect("the controls kept");
+        }
         Some(Machine::Facts) => machines::facts::report(),
         Some(Machine::Saves { clear, files, .. }) => saves_report(clear.as_deref(), &files),
         Some(Machine::Roms { folder }) => {

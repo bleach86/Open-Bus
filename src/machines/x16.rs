@@ -99,6 +99,7 @@ use crate::cpu::mos6502::{Mos6502, Variant};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::cpu::w65c816::W65C816;
 use crate::host::clock;
+use crate::host::controls::System;
 use crate::host::display::{Gamepad, Key, Pointer, Scancode};
 use crate::host::files;
 use crate::host::machine::{Input, Machine, Picture};
@@ -1039,7 +1040,7 @@ impl Machine for X16 {
     /// The controllers, the keys and the mouse; the network card's frame,
     /// its modem's I/O.
     fn input(&mut self, input: Input) {
-        self.gamepads = [input.gamepad, input.gamepad_2];
+        self.gamepads = [input.gamepads[0], input.gamepads[1]];
         self.type_on();
         self.move_mouse(input.pointer);
         self.catch_up();
@@ -1066,8 +1067,8 @@ impl Machine for X16 {
         true
     }
 
-    fn snes_pads(&self) -> bool {
-        true
+    fn controls_system(&self) -> Option<System> {
+        Some(System::X16)
     }
 
     /// The key in its place pressed or let go, after what's typed already.

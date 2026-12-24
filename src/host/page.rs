@@ -4,7 +4,7 @@
 //! has the canvas and the sound, and calls in through `web.rs`.
 
 use crate::host::clock;
-use crate::host::display::{Display, Gamepad, Joystick, Key, Pointer, Scancode};
+use crate::host::display::{Display, Gamepad, Joystick, Key, PLAYERS, Pointer, Scancode};
 use crate::host::fingers::Fingers;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -25,8 +25,7 @@ pub struct Shared {
     pub keys: VecDeque<Key>,
     pub key_changes: VecDeque<(Scancode, bool)>,
     pub function_keys: VecDeque<u8>,
-    pub gamepad: Gamepad,
-    pub gamepad_2: Gamepad,
+    pub gamepads: [Gamepad; PLAYERS],
     pub joystick: Joystick,
     pub pointer: Pointer,
     /// Fingers on the picture, a trackpad for a machine's mouse; and
@@ -71,11 +70,11 @@ impl Display for Page {
     }
 
     fn gamepad(&self) -> Gamepad {
-        self.0.borrow().gamepad
+        self.0.borrow().gamepads[0]
     }
 
-    fn gamepad_2(&self) -> Gamepad {
-        self.0.borrow().gamepad_2
+    fn gamepad_of(&self, player: usize) -> Gamepad {
+        self.0.borrow().gamepads[player]
     }
 
     fn pointer(&self) -> Pointer {

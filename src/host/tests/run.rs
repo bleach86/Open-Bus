@@ -11,7 +11,7 @@ mod tests {
     use crate::cpu::Cpu;
     use crate::cpu::DEFAULT_CLOCK_HZ;
     use crate::cpu::mos6502::{Mos6502, Variant};
-    use crate::host::controls::{Action, Controls};
+    use crate::host::controls::{Action, Controls, KEYBOARD, Scope, System};
     use crate::host::display::{Display, Gamepad, Key, Scancode};
     use crate::host::machine::Machine;
     use crate::host::run::Host;
@@ -39,7 +39,7 @@ mod tests {
         close_after: Option<usize>,
         /// What's pressed, as bindings, while it's looking; the controls as
         /// they were at the last picture.
-        pressed: Vec<String>,
+        pressed: Vec<(String, String)>,
         controls: Option<Controls>,
         /// Characters typed, and keys pressed and let go.
         keys: Vec<Key>,
@@ -76,9 +76,13 @@ mod tests {
             self.0.borrow_mut().closed = true;
         }
 
-        fn pressed(&mut self) -> Option<String> {
+        fn pressed(&mut self) -> Option<(String, String)> {
             let pressed = &mut self.0.borrow_mut().pressed;
             (!pressed.is_empty()).then(|| pressed.remove(0))
+        }
+
+        fn controllers(&self) -> Vec<String> {
+            vec![KEYBOARD.to_string(), PAD.to_string()]
         }
 
         fn controls(&mut self) -> Option<&mut Controls> {
@@ -109,8 +113,11 @@ mod tests {
             self.0.borrow().gamepad
         }
 
-        fn gamepad_2(&self) -> Gamepad {
-            self.0.borrow().gamepad_2
+        fn gamepad_of(&self, player: usize) -> Gamepad {
+            match player {
+                1 => self.0.borrow().gamepad_2,
+                _ => Gamepad::default(),
+            }
         }
 
         fn reset_held(&self) -> bool {
@@ -288,9 +295,9 @@ mod tests {
         for _ in 0..8 {
             host.frame();
             let nes = host.cpu.memory();
-            a.push(if nes.gamepad.a { 'A' } else { '.' });
-            assert!(!nes.gamepad.turbo_a, "turbo given to the machine");
-            assert!(nes.gamepad_2.b, "B held as well, let go");
+            a.push(if nes.gamepads[0].a { 'A' } else { '.' });
+            assert!(!nes.gamepads[0].turbo_a, "turbo given to the machine");
+            assert!(nes.gamepads[1].b, "B held as well, let go");
         }
         // Two pressed, two not, from wherever it starts.
         assert!("AA..".repeat(3).contains(&a), "{a}");
@@ -372,9 +379,12 @@ mod tests {
         seen.borrow_mut().gamepad.start = true;
         seen.borrow_mut().gamepad_2.a = true;
         host.frame();
-        assert!(host.cpu.memory_mut().gamepad.start, "the gamepad not given");
         assert!(
-            host.cpu.memory_mut().gamepad_2.a && !host.cpu.memory_mut().gamepad_2.start,
+            host.cpu.memory_mut().gamepads[0].start,
+            "the gamepad not given"
+        );
+        assert!(
+            host.cpu.memory_mut().gamepads[1].a && !host.cpu.memory_mut().gamepads[1].start,
             "the second gamepad not given"
         );
 
@@ -496,7 +506,7 @@ mod tests {
         let (mut host, seen, _) = host("menu");
         frames_with(&mut host, &seen, NONE, 2);
         frames_with(&mut host, &seen, SELECT_START, 5);
-        assert_eq!(host.cpu.memory_mut().gamepad, NONE, "the game saw them");
+        assert_eq!(host.cpu.memory_mut().gamepads[0], NONE, "the game saw them");
         frames_with(&mut host, &seen, NONE, 1);
         let paused = host.cpu.clock();
         frames_with(&mut host, &seen, NONE, 3);
@@ -525,12 +535,15 @@ mod tests {
             },
             1,
         );
-        assert!(host.cpu.memory_mut().gamepad.start, "Start alone held back");
+        assert!(
+            host.cpu.memory_mut().gamepads[0].start,
+            "Start alone held back"
+        );
         // Joined by Select, it's let go of, as far as the game knows, until
         // both are.
         frames_with(&mut host, &seen, SELECT_START, 1);
         assert_eq!(
-            host.cpu.memory_mut().gamepad,
+            host.cpu.memory_mut().gamepads[0],
             NONE,
             "the game saw them together"
         );
@@ -544,7 +557,7 @@ mod tests {
             1,
         );
         assert!(
-            !host.cpu.memory_mut().gamepad.start,
+            !host.cpu.memory_mut().gamepads[0].start,
             "Start given again before it was let go"
         );
     }
@@ -579,38 +592,38 @@ mod tests {
         std::fs::remove_file(&state).unwrap();
     }
 
+    /// The test window's gamepad, by its name.
+    const PAD: &str = "Test Pad";
+
     #[test]
     fn controls_are_changed_by_the_gamepad_alone_and_cancelled() {
         let (mut host, seen, _) = host("controls");
+        // F6, then F7 for the next controller, the pad.
         seen.borrow_mut().function_keys.push(6);
         host.frame();
-        // Down the list to B, chosen, and the next press bound to it.
-        seen.borrow_mut().pressed.extend(
-            [
-                "pad:dpdown",
-                "pad:dpdown",
-                "pad:dpdown",
-                "pad:dpdown",
-                "pad:dpdown",
-                "pad:a",
-                "pad:y",
-            ]
-            .map(String::from),
-        );
+        seen.borrow_mut().function_keys.push(7);
+        host.frame();
+        // Down the NES's list to B, chosen, and the pad's next press bound
+        // to it; the keyboard's meanwhile not.
+        let pad = |button: &str| (PAD.to_string(), button.to_string());
+        seen.borrow_mut().pressed.extend([
+            pad("dpdown"),
+            pad("dpdown"),
+            pad("dpdown"),
+            pad("dpdown"),
+            pad("dpdown"),
+            pad("a"),
+            (KEYBOARD.to_string(), "Q".to_string()),
+            pad("y"),
+        ]);
         host.frame();
         host.frame();
         let bound = seen.borrow().controls.clone().unwrap();
-        assert!(
-            bound.of(0, Action::B).contains(&"pad:y"),
-            "not bound: {:?}",
-            bound.of(0, Action::B)
-        );
-        assert!(
-            !bound.of(0, Action::B).contains(&"pad:x"),
-            "the button it had is still bound"
-        );
-        // B cancels: as they were.
-        seen.borrow_mut().pressed.push("pad:b".to_string());
+        let nes = Scope::System(System::Nes);
+        assert_eq!(bound.of(PAD, nes, Action::B), ["y"], "not bound");
+        assert_eq!(bound.of(KEYBOARD, nes, Action::B), ["Z"], "the keyboard's");
+        // The pad's going back, printed B, cancels: as they were.
+        seen.borrow_mut().pressed.push(pad("b"));
         host.frame();
         host.frame();
         let after = seen.borrow().controls.clone().unwrap();
@@ -749,7 +762,7 @@ mod tests {
         seen.borrow_mut().touched = SELECT_START;
         frames_with(&mut host, &seen, NONE, 5);
         assert_eq!(
-            host.cpu.memory_mut().gamepad,
+            host.cpu.memory_mut().gamepads[0],
             SELECT_START,
             "the game didn't see them"
         );
